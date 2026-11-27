@@ -22,7 +22,7 @@ bun run lint             # Biome (bun run format applies fixes)
 | `src/components/`    | the MDX components, the page shell (header, banner, search), the home page parts    |
 | `src/pages/`         | home, docs page, 404                                                                |
 | `src/client/site.ts` | the only script                                                                     |
-| `src/styles.css`     | Tailwind + the miggi. design system, ansage tokens, the CSS-only tabs and diagram   |
+| `src/styles.css`     | Tailwind + the miggi design system, ansage tokens, the CSS-only tabs and diagram    |
 | `src/build.tsx`      | builds everything into `dist/`, runs Tailwind and Pagefind                          |
 | `src/serve.ts`       | serves `dist/`; `Accept: text/markdown` on docs URLs                                |
 
@@ -32,5 +32,5 @@ all of them, and `Accept: text/markdown` on a docs URL returns the Markdown (nee
 A new MDX component needs both forms: the HTML one in `src/components/mdx.tsx` and the Markdown
 one in `src/markdown.ts`; the build refuses a component that has only one.
 
-The look comes from the miggi. design system (`@miggish/design` on npm): its tokens (`bg`,
+The look comes from the miggi design system (`@miggish/design` on npm): its tokens (`bg`,
 `fg`, `line`, `ok`, …) and `ds-*` classes. A new version of it: `bun update @miggish/design`.
