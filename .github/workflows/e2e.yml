@@ -1,9 +1,16 @@
 # End-to-end tests (test/e2e) on every pull request and push to main: ansage
-# against FRR and BIRD in containers, with real traffic. Manual runs can pick
+# against FRR and BIRD in containers, with real traffic. Nightly runs use the full tier. Manual runs can pick
 # the full tier or single scenarios.
 name: e2e
 
 on:
+  workflow_call:
+    inputs:
+      proposed_version:
+        type: string
+        default: ""
+  schedule:
+    - cron: "17 2 * * *"
   pull_request:
   push:
     branches: [main]
@@ -24,7 +31,7 @@ permissions:
 
 # A new push to the same pull request cancels the run before it.
 concurrency:
-  group: e2e-${{ github.event.pull_request.number || github.ref }}
+  group: e2e-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,9 +41,13 @@ jobs:
     env:
       E2E_ENGINE: docker
       E2E_JOBS: 4
-      E2E_TIER: ${{ inputs.tier || 'default' }}
+      E2E_TIER: ${{ github.event_name == 'schedule' && 'full' || inputs.tier || 'default' }}
     steps:
       - uses: actions/checkout@v7
+      - if: inputs.proposed_version != ''
+        env:
+          VERSION: ${{ inputs.proposed_version }}
+        run: python3 scripts/prepare-release.py --apply "$VERSION"
       - name: Toolchain
         run: |
           sudo apt-get update -q && sudo apt-get install -yq musl-tools just
