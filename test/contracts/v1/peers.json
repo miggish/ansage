@@ -1,0 +1,61 @@
+{
+  "ok": [
+    {
+      "counters": {
+        "connect_attempts": 0,
+        "connect_failures": 0,
+        "control_drops": 0,
+        "data_drops": 0,
+        "decode_errors": 0,
+        "discarded_attributes": 0,
+        "established": 0,
+        "incoming_accepted": 0,
+        "incoming_rejected": 0,
+        "malformed_updates": 0,
+        "messages_in": {
+          "keepalive": 0,
+          "notification": 0,
+          "open": 0,
+          "route_refresh": 0,
+          "update": 0
+        },
+        "messages_out": {
+          "keepalive": 0,
+          "notification": 0,
+          "open": 0,
+          "route_refresh": 0,
+          "update": 0
+        },
+        "prefixes_announced": 0,
+        "prefixes_withdrawn": 0
+      },
+      "neighbor": {
+        "address": "10.0.0.1:179",
+        "asn": 64501,
+        "default_route": false,
+        "description": "router 1",
+        "export": "own",
+        "graceful_restart": null,
+        "id": 1,
+        "import": "all",
+        "max_prefixes_ipv4": null,
+        "max_prefixes_ipv6": null,
+        "role": null,
+        "tcp_md5": false,
+        "ttl_security": null
+      },
+      "rib": null,
+      "status": {
+        "backoff_ms": 5000,
+        "disabled": false,
+        "last_down": null,
+        "last_error": null,
+        "local": null,
+        "next_connect": null,
+        "session": null,
+        "since": 0,
+        "state": "Idle"
+      }
+    }
+  ]
+}

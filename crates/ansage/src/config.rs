@@ -952,6 +952,14 @@ fn check_hold_time(what: &str, hold: u16) -> Result<(), ConfigError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn quickstart_keeps_restrictive_defaults() {
+        let config = parse(include_str!("../../../test/contracts/v1/quickstart.toml")).unwrap();
+        assert_eq!(config.neighbors[0].import, ImportPolicy::None);
+        assert_eq!(config.neighbors[0].export, ExportPolicy::Own);
+        assert_eq!(config.announce.len(), 2);
+    }
+
     fn parse(text: &str) -> Result<Config, ConfigError> {
         parse_in(text, Path::new("/nonexistent"))
     }

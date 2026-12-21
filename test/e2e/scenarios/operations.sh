@@ -261,8 +261,12 @@ scn_O9() {
     wait_until 15 frr_established r1 10.201.0.10 || fail "no session with r1"
 
     # 1. r2 added, r1's description changed, one more prefix: r1 untouched.
-    out=$(o9_reload r1_desc='r1 renamed' announce='"198.51.100.0/24", "2001:db8:2::/48", "198.18.1.0/24"') ||
-        fail "reload failed: $out"
+    srv_c_conf o9 r1_desc='r1 renamed' announce='"198.51.100.0/24", "2001:db8:2::/48", "198.18.1.0/24"'
+    out=$(on srv-c ansage reload --dry-run --json) || fail "preview failed: $out"
+    jq -e '.added == ["10.201.0.3:179"] and .announce == ["198.18.1.0/24"]' <<<"$out" >/dev/null ||
+        fail "unexpected preview: $out"
+    [ "$(ansage_show srv-c summary | jq '.peers | length')" = 1 ] || fail "preview added a peer"
+    out=$(on srv-c ansage reload) || fail "reload failed: $out"
     log "$out"
     grep -q '^Neighbors added: 10.201.0.3:179$' <<<"$out" || fail "reload output: $out"
     grep -q '^Neighbors updated without reconnecting: 10.201.0.2:179$' <<<"$out" || fail "reload output: $out"
@@ -271,6 +275,10 @@ scn_O9() {
     wait_until 10 frr_has_path_from r1 198.18.1.0/24 10.201.0.10 || fail "r1 did not learn the new prefix"
     [ "$(ansage_peer srv-c 10.201.0.2 .neighbor.description)" = 'r1 renamed' ] || fail "description not updated"
     [ "$(ansage_peer srv-c 10.201.0.2 .counters.established)" = 1 ] || fail "r1's session was reset"
+
+    wait_until 10 on srv-c ansage doctor || fail "doctor did not report two synchronized peers"
+    on srv-c ansage doctor --json | jq -e '.healthy and .peers == 2 and .disabled == 0' >/dev/null ||
+        fail "unexpected doctor report"
 
     # 2. A health check withdrew a prefix at runtime; a reload that changes
     # r1's hold time restarts r1 (6/6) but does not bring the prefix back.
@@ -293,6 +301,8 @@ scn_O9() {
     out=$(o9_reload asn=64599 r1_extra='hold_time = 6' 2>&1) && fail "asn change accepted: $out"
     grep -q 'asn changed' <<<"$out" || fail "unclear refusal: $out"
     frr_established r1 10.201.0.10 || fail "refused reload touched r1"
+    frr_has_path_from r1 198.18.1.0/24 10.201.0.10 || fail "refused reload withdrew an active prefix"
+    frr_has_path_from r1 198.51.100.0/24 10.201.0.10 && fail "refused reload restored a withdrawn prefix"
 
     # 4. r2 removed with SIGHUP: BIRD gets Peer De-configured (6/3).
     local since

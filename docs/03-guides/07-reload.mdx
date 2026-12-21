@@ -4,8 +4,16 @@ description: Apply config changes without a restart; only what changed touches t
 ---
 
 ```sh
+ansage reload --dry-run          # preview only
+ansage reload --dry-run --json   # the plan for automation
 ansage reload          # or SIGHUP, or systemctl reload ansage
 ```
+
+A preview validates the file at the running daemon’s config path and compares
+it with the active configuration. It leaves routes, peers and runtime overrides
+untouched. Running `ansage reload` reads the file again, so a later edit can
+change the result. A preview cannot predict a socket or kernel failure during
+application. A daemon without preview support rejects the request.
 
 A reload re-reads the file and applies only what changed:
 

@@ -47,7 +47,13 @@ pub enum Command {
     Undrain,
     /// Re-read the config file and apply what changed (like SIGHUP, but
     /// with the result).
-    Reload,
+    Reload {
+        /// Preview the plan without changing the running configuration.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Check peer sessions, initial synchronization and kernel route status.
+    Doctor,
     /// Restart ansage (e.g. after installing a new binary) while
     /// neighbors with Graceful Restart keep our routes: checks the new
     /// binary and the config, ends the sessions, exits with status 75 (the
@@ -151,7 +157,15 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
         }),
         Command::Drain { wait } => drain(socket, json, wait),
         Command::Undrain => call(socket, json, Request::Undrain, |v| show::drain(v, false)),
-        Command::Reload => call(socket, json, Request::Reload, show::reload),
+        Command::Reload { dry_run } => {
+            let request = if dry_run {
+                Request::ReloadPreview
+            } else {
+                Request::Reload
+            };
+            call(socket, json, request, |reply| show::reload(reply, dry_run))
+        }
+        Command::Doctor => call(socket, json, Request::Doctor, show::doctor),
         Command::Upgrade {
             binary,
             force,
@@ -187,6 +201,7 @@ fn call(
     request: Request,
     text: impl FnOnce(&serde_json::Value) -> String,
 ) -> ExitCode {
+    let doctor = matches!(request, Request::Doctor);
     let reply = match client::request(socket, request) {
         Ok(reply) => reply,
         Err(err) => {
@@ -201,7 +216,11 @@ fn call(
     } else {
         print!("{}", text(&reply));
     }
-    ExitCode::SUCCESS
+    if doctor && reply["healthy"] != true {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 /// `ansage drain [--wait S]`: drains, then waits until the drain is S

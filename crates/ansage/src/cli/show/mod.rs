@@ -9,7 +9,7 @@ mod peers;
 mod routes;
 mod summary;
 
-pub use actions::{drain, own, peer_action, reload, restart_plan};
+pub use actions::{doctor, drain, own, peer_action, reload, restart_plan};
 pub use peers::peers;
 pub use routes::{fib, rib};
 pub use summary::summary;

@@ -15,6 +15,8 @@
 //! {"cmd":"peer","peer":"10.0.0.1","action":"disable","reason":"maintenance"}
 //! {"cmd":"peer","peer":"10.0.0.1","action":"enable"}      also "reset"
 //! {"cmd":"reload"}                       re-read the config file
+//! {"cmd":"reload_preview"}               validate and plan without applying
+//! {"cmd":"doctor"}                       session, RIB and kernel status
 //! {"cmd":"restart","dry_run":true}       what a restart would do per neighbor
 //! {"cmd":"restart","force":false}        end the sessions so neighbors with
 //!                                         Graceful Restart keep our routes, exit 75
@@ -106,6 +108,11 @@ pub enum Request {
     Undrain,
     /// Re-read the config file and apply what changed.
     Reload,
+    // A separate command prevents an older daemon ignoring a flag and applying
+    // the plan.
+    #[serde(rename = "reload_preview")]
+    ReloadPreview,
+    Doctor,
     /// Exit for a restart (status 75) so that neighbors with Graceful
     /// Restart keep our routes. Refused when an Established neighbor would
     /// drop them (no Graceful Restart) or nothing would start ansage again

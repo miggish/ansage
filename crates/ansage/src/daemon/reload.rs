@@ -21,17 +21,23 @@ use crate::{
 };
 
 impl Daemon {
-    /// Re-reads the config file and applies what changed.
-    pub async fn reload(&mut self) -> Result<Plan, String> {
+    pub(super) fn prepare_reload(&self) -> Result<(Config, Plan), String> {
         let new = Config::load(&self.path).map_err(|err| err.to_string())?;
         let plan = plan(&self.config, &new)?;
+        let added_count = u32::try_from(plan.added.len()).unwrap_or(u32::MAX);
+        if !plan.is_empty() && u32::from(self.next_id) + added_count >= u32::from(SourceId::MAX) {
+            return Err("too many neighbors added since start: restart ansage".into());
+        }
+
+        Ok((new, plan))
+    }
+
+    /// Re-reads the config file and applies what changed.
+    pub async fn reload(&mut self) -> Result<Plan, String> {
+        let (new, plan) = self.prepare_reload()?;
         if plan.is_empty() {
             self.config = new;
             return Ok(plan);
-        }
-        let added_count = u32::try_from(plan.added.len()).unwrap_or(u32::MAX);
-        if u32::from(self.next_id) + added_count >= u32::from(SourceId::MAX) {
-            return Err("too many neighbors added since start: restart ansage".into());
         }
 
         // Stop removed and changed neighbors, all at once.

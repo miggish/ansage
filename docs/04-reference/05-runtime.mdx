@@ -25,7 +25,7 @@ description: How ansage reacts to signals, what its exit codes mean, its environ
 
 0 on success, 1 on an error (no socket, unknown neighbor, invalid prefix, refused reload). `ansage
 upgrade` exits 0 only once every neighbor is back with our full table; `ansage check` 0 if the
-config is valid.
+config is valid. `ansage doctor` exits 2 when a completed check reports issues.
 
 ## systemd notifications
 

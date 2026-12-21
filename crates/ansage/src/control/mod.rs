@@ -8,6 +8,7 @@
 //! keep it alive.
 
 mod answer;
+mod diagnostics;
 pub mod proto;
 
 pub(crate) use answer::{answer, ask, ask_fib};
@@ -71,7 +72,10 @@ pub struct Context {
 }
 
 /// A reload request: the reply is the report or why nothing changed.
-pub type ReloadRequest = oneshot::Sender<Result<serde_json::Value, String>>;
+pub struct ReloadRequest {
+    pub preview: bool,
+    pub reply: oneshot::Sender<Result<serde_json::Value, String>>,
+}
 
 /// A restart request, acknowledged before the sessions are ended.
 pub type RestartRequest = oneshot::Sender<()>;

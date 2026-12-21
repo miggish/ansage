@@ -1,0 +1,44 @@
+{
+  "ok": {
+    "announce": [
+      "192.0.2.0/24"
+    ],
+    "asn": 64500,
+    "drained": null,
+    "now": 0,
+    "peers": [
+      {
+        "address": "10.0.0.1:179",
+        "advertised_ipv4": 0,
+        "advertised_ipv6": 0,
+        "asn": 64501,
+        "description": "router 1",
+        "id": 1,
+        "received_ipv4": 0,
+        "received_ipv6": 0,
+        "since": 0,
+        "state": "Idle"
+      },
+      {
+        "address": "10.0.0.2:1179",
+        "advertised_ipv4": 0,
+        "advertised_ipv6": 0,
+        "asn": 64502,
+        "description": "router 2",
+        "id": 2,
+        "received_ipv4": 0,
+        "received_ipv6": 0,
+        "since": 0,
+        "state": "Idle"
+      }
+    ],
+    "rib": {
+      "attr_sets": 1,
+      "prefixes_ipv4": 1,
+      "prefixes_ipv6": 0
+    },
+    "router_id": "203.0.113.1",
+    "started": 0,
+    "version": "test"
+  }
+}

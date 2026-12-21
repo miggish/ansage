@@ -1,0 +1,8 @@
+# ansage.toml
+asn = 64500
+router_id = "203.0.113.1"
+announce = ["192.0.2.0/24", "2001:db8:1::/48"]
+
+[[neighbor]]
+address = "10.0.0.1"
+asn = 64501

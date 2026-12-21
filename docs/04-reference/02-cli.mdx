@@ -166,9 +166,29 @@ Import  rejected: no rule of the import filter matches (filter from-customer)
 
 ## Config and restarts
 
-### `ansage reload`
+### `ansage doctor [--json]`
 
-Re-reads the config and applies what changed, like SIGHUP but with the result:
+Checks whether enabled peers are Established, have RIB state and have
+finished initial export. It reports prefix-limit teardown and, with
+`[kernel]`, failed or unresolved routes reported by the FIB worker.
+Disabled peers are counted separately. The command reads snapshots and
+does not change routing state. A session transition can briefly appear
+as a mismatch. Repeat the check after convergence.
+
+The report includes `healthy`, `issues`, `peers`, `disabled`, `rib` and
+`kernel` (null when off). Exit status 0 means the checks passed, 2 means
+the report lists issues and 1 means the request failed. The check cannot
+confirm remote reachability or detect external edits to the kernel table.
+
+### `ansage reload [--dry-run] [--json]`
+
+With `--dry-run`, validate and display the plan without applying it.
+The JSON plan lists `added`, `removed`, `updated` and `restarted` neighbors,
+`announce` and `withdraw` prefixes and any changes to kernel settings,
+`max_prefix_restart` or `drain_time`.
+
+
+Without `--dry-run`, the daemon re-reads the config and applies the changes.
 
 ```txt
 $ ansage reload

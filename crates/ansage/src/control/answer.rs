@@ -80,7 +80,9 @@ pub(crate) async fn answer(ctx: &Context, request: Request) -> Result<serde_json
             json(TraceJson::new(&trace, name))
         }
         Request::Fib => json(ask_fib(ctx, FibQuery::Status).await?),
-        Request::Reload => reload(ctx).await,
+        Request::Reload => reload(ctx, false).await,
+        Request::ReloadPreview => reload(ctx, true).await,
+        Request::Doctor => super::diagnostics::doctor(ctx, &peers).await,
         Request::Restart { force, dry_run } => restart(ctx, force, dry_run).await,
         Request::Crash => {
             if std::env::var_os("ANSAGE_CRASH_TEST").is_none() {
@@ -213,11 +215,11 @@ fn parse_prefixes(prefixes: &[String]) -> Result<Vec<Prefix>, String> {
         .collect()
 }
 
-pub(super) async fn reload(ctx: &Context) -> Result<serde_json::Value, String> {
+pub(super) async fn reload(ctx: &Context, preview: bool) -> Result<serde_json::Value, String> {
     let reload = ctx.reload.as_ref().ok_or("reload is not available")?;
     let (tx, rx) = oneshot::channel();
     reload
-        .send(tx)
+        .send(super::ReloadRequest { preview, reply: tx })
         .await
         .map_err(|_| "ansage is shutting down".to_string())?;
     tokio::time::timeout(RELOAD_TIMEOUT, rx)
@@ -384,7 +386,7 @@ async fn peer_action(
     })
 }
 
-fn peer_rib(rib: &RibSummary, id: SourceId) -> Option<&PeerRibStatus> {
+pub(super) fn peer_rib(rib: &RibSummary, id: SourceId) -> Option<&PeerRibStatus> {
     rib.peers.iter().find(|p| p.peer == id)
 }
 

@@ -7,8 +7,6 @@ use serde_json::Value;
 
 use super::{ago, list, text};
 
-/// AS_PATH like routers print it: sequences plain, sets in braces,
-/// confederation segments in parentheses / brackets.
 /// Reply to `announce` (`announce` true) or `withdraw`.
 pub fn own(v: &Value, announce: bool) -> String {
     let join = |key: &str| {
@@ -63,7 +61,7 @@ pub fn restart_plan(v: &Value) -> String {
 }
 
 /// Reply to `reload`: what changed.
-pub fn reload(v: &Value) -> String {
+pub fn reload(v: &Value, preview: bool) -> String {
     let mut out = String::new();
     for (key, label) in [
         ("added", "Neighbors added"),
@@ -83,6 +81,16 @@ pub fn reload(v: &Value) -> String {
     }
     if let Some(secs) = v["drain_time"].as_u64() {
         let _ = writeln!(out, "drain_time: {secs} s");
+    }
+    if !v["kernel"].is_null() {
+        let _ = writeln!(out, "Kernel settings {}", v["kernel"]);
+    }
+    if preview {
+        return if out.is_empty() {
+            "No changes planned\n".into()
+        } else {
+            format!("Reload preview (no changes applied)\n{out}")
+        };
     }
     if out.is_empty() {
         out.push_str("Config reloaded, nothing changed\n");
@@ -115,4 +123,18 @@ pub fn peer_action(v: &Value) -> String {
         text(&v["id"]),
         text(&v["action"]),
     )
+}
+
+pub fn doctor(v: &Value) -> String {
+    let mut out = format!(
+        "{} peers, {} disabled, {} IPv4 and {} IPv6 prefixes\n",
+        v["peers"], v["disabled"], v["rib"]["prefixes_ipv4"], v["rib"]["prefixes_ipv6"]
+    );
+    if v["healthy"] == true {
+        out.push_str("All checks passed\n");
+    }
+    for issue in list(&v["issues"]) {
+        let _ = writeln!(out, "- {}", text(issue));
+    }
+    out
 }

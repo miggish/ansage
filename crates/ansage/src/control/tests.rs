@@ -136,6 +136,49 @@ fn error(reply: &Value) -> &str {
         .unwrap_or_else(|| panic!("expected an error: {reply}"))
 }
 
+/// Only timestamps and the release number vary across test runs.
+fn check_v1(mut actual: Value, fixture: &str, timestamps: &[&str]) {
+    for path in timestamps {
+        let field = actual.pointer_mut(path).unwrap();
+        assert!(field.is_u64(), "{path} must be a timestamp");
+        *field = Value::from(0);
+    }
+    if let Some(version) = actual.pointer_mut("/ok/version") {
+        assert_eq!(version.as_str(), Some(env!("CARGO_PKG_VERSION")));
+        *version = Value::from("test");
+    }
+    assert_eq!(actual, serde_json::from_str::<Value>(fixture).unwrap());
+}
+
+#[tokio::test]
+async fn v1_control_contracts() {
+    let server = start("contracts").await;
+    let mut client = Client::connect(&server.path).await;
+    check_v1(
+        client.send(r#"{"v":1,"cmd":"summary"}"#).await,
+        include_str!("../../../../test/contracts/v1/summary.json"),
+        &[
+            "/ok/now",
+            "/ok/started",
+            "/ok/peers/0/since",
+            "/ok/peers/1/since",
+        ],
+    );
+    check_v1(
+        client.send(r#"{"v":1,"cmd":"peers","peer":"1"}"#).await,
+        include_str!("../../../../test/contracts/v1/peers.json"),
+        &["/ok/0/status/since"],
+    );
+    check_v1(
+        client
+            .send(r#"{"v":1,"cmd":"rib","prefix":"192.0.2.0/24"}"#)
+            .await,
+        include_str!("../../../../test/contracts/v1/rib.json"),
+        &[],
+    );
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn summary_peers_and_rib() {
     let server = start("answers").await;
@@ -474,7 +517,13 @@ async fn json_api_on_the_metrics_listener() {
     assert_eq!(http(addr, post).await.0, 405);
     let (code, body) = http(addr, &get("/metrics")).await;
     assert_eq!(code, 200);
-    assert!(body.contains("ansage_"), "{body}");
+    for sample in [
+        r#"ansage_rib_prefixes{family="ipv4"} 1"#,
+        r#"ansage_rib_prefixes{family="ipv6"} 0"#,
+        r#"ansage_peer_info{neighbor="10.0.0.1:179",asn="64501",description="router 1"} 1"#,
+    ] {
+        assert!(body.lines().any(|line| line == sample), "missing {sample}");
+    }
 
     shutdown.send(true).unwrap();
     task.await.unwrap();
@@ -532,4 +581,41 @@ async fn event_stream_sends_the_summary_then_peer_changes() {
     let mut rest = String::new();
     let end = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut rest));
     assert_eq!(end.await.unwrap().unwrap(), 0, "stream closed: {rest:?}");
+}
+
+#[tokio::test]
+async fn doctor_reports_idle_peers_without_changing_the_rib() {
+    let server = start("doctor").await;
+    let mut client = Client::connect(&server.path).await;
+    let before = client.send(r#"{"cmd":"rib"}"#).await;
+    let reply = client.send(r#"{"cmd":"doctor"}"#).await;
+    let report = &reply["ok"];
+    assert_eq!(report["healthy"], false);
+    assert_eq!(report["disabled"], 0);
+    assert_eq!(report["peers"], 2);
+    assert_eq!(report["issues"].as_array().unwrap().len(), 2);
+    assert_eq!(report["kernel"], Value::Null);
+    assert_eq!(report["rib"]["prefixes_ipv4"], 1);
+    assert_eq!(client.send(r#"{"cmd":"rib"}"#).await, before);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn preview_and_apply_send_distinct_daemon_requests() {
+    let (mut ctx, _rib, _reporters) = context();
+    let (tx, mut rx) = mpsc::channel(1);
+    Arc::get_mut(&mut ctx).unwrap().reload = Some(tx);
+    for (cmd, preview) in [("reload_preview", true), ("reload", false)] {
+        let envelope: Envelope = serde_json::from_value(serde_json::json!({"cmd":cmd})).unwrap();
+        let daemon = async {
+            let request = rx.recv().await.unwrap();
+            assert_eq!(request.preview, preview);
+            request
+                .reply
+                .send(Ok(serde_json::json!({"added":[]})))
+                .unwrap();
+        };
+        let (reply, ()) = tokio::join!(answer(&ctx, envelope.request), daemon);
+        assert_eq!(reply.unwrap(), serde_json::json!({"added":[]}));
+    }
 }

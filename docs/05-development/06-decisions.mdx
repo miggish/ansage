@@ -1,0 +1,43 @@
+---
+title: Architecture decisions
+description: How Ansage separates planning, observation, routing and client compatibility.
+---
+
+## Preview and application share one planner
+
+The daemon owns the active config. It reads and validates the proposed file
+and checks neighbor ID capacity in `Daemon::prepare_reload`. This step has
+a shared reference to the daemon. Only the apply path can change sessions.
+The control command for a preview is `reload_preview`. A separate command
+keeps an older daemon from ignoring an unfamiliar flag and applying changes.
+Never send `reload` to request a preview.
+
+## Diagnostics use existing snapshots
+
+The control socket answers `doctor` from peer watches, the routing task's
+summary and the FIB worker's status. This keeps route selection independent
+of CLI formatting and avoids a second writer to any table. The observations
+are taken at different times. See [the CLI reference](/docs/reference/cli)
+for the scope of each check.
+
+## The RIB owns export history
+
+A requested refresh marks prefixes for resend. The last advertisement stays
+in the RIB until the consumer is ready, so a policy change can still produce
+a withdrawal. During a peer disconnect the RIB collects prefix keys one
+family at a time and processes each withdrawal immediately. This limits
+temporary storage while keeping the ordinary best-path and export logic.
+See [routing invariants](/docs/development/routing-invariants) and
+[load testing](/docs/development/load-testing).
+
+## Client compatibility
+
+The v1 control fixtures cover the JSON envelope. The CLI and dashboard
+consume its successful payload. Generate TypeScript declarations with
+`bun clients/generate.mjs` after changing the Rust response structs.
+The generator handles plain named fields and a small set of Serde
+attributes. Review optional fields against older responses.
+
+Install the website dependencies first, then run `bash clients/check.sh`.
+To also check a local dashboard fixture, pass the path to its snapshot
+as the only argument. Keep real router data outside the repository.

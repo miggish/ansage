@@ -190,9 +190,13 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
                 info!("SIGHUP: reloading the config");
                 let _ = reload_logged(&mut daemon).await;
             }
-            Some(reply) = reload_rx.recv() => {
-                info!("reload requested over the control socket");
-                let result = reload_logged(&mut daemon).await;
+            Some(ReloadRequest { preview, reply }) = reload_rx.recv() => {
+                let result = if preview {
+                    daemon.prepare_reload().map(|(_, plan)| plan)
+                } else {
+                    info!("reload requested over the control socket");
+                    reload_logged(&mut daemon).await
+                };
                 let _ = reply.send(result.map(|plan| {
                     serde_json::to_value(plan).expect("a plan serializes")
                 }));

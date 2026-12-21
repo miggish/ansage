@@ -1,0 +1,26 @@
+{
+  "ok": {
+    "routes": [
+      {
+        "aggregator": null,
+        "as4_path": [],
+        "as_path": [],
+        "atomic_aggregate": false,
+        "best": true,
+        "communities": [],
+        "large_communities": [],
+        "local_pref": null,
+        "med": null,
+        "next_hop": null,
+        "next_hop_link_local": null,
+        "only_to_customer": null,
+        "origin": "igp",
+        "prefix": "192.0.2.0/24",
+        "source": "local",
+        "source_id": 0,
+        "unknown": []
+      }
+    ],
+    "total": null
+  }
+}
