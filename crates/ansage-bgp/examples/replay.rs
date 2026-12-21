@@ -23,8 +23,8 @@ use std::{
 use ansage_bgp::{
     session::{Action, Event, Fsm, SessionConfig, State},
     wire::{
-        Afi, Message, Negotiated, NextHop, PathAttr, Prefix, Prefix4, Prefix6, Safi, Update,
-        decode_path_attrs, pack, split_message,
+        Afi, AsPath, Message, Negotiated, NextHop, Origin, PathAttr, Prefix, Prefix4, Prefix6,
+        Safi, Update, decode_path_attrs, pack, split_message,
     },
 };
 use bytes::{Bytes, BytesMut};
@@ -51,6 +51,14 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve deterministic prefixes on a free loopback port without an MRT
+    /// dump.
+    Synthetic {
+        #[arg(long, value_parser = clap::value_parser!(u32).range(0..=1_048_576))]
+        ipv4: u32,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(0..=1_048_576))]
+        ipv6: u32,
+    },
     /// List the peers in the dump with their route counts.
     List,
     /// Serve one peer's table over BGP.
@@ -86,6 +94,11 @@ struct Table {
 fn main() -> io::Result<()> {
     let args = Args::parse();
     match args.command {
+        Command::Synthetic { ipv4, ipv6 } => {
+            let table = synthetic(ipv4, ipv6);
+            tokio::runtime::Runtime::new()?
+                .block_on(serve(Arc::new(table), "127.0.0.1:0".parse().unwrap()))
+        }
         Command::List => list(io::stdin().lock()),
         Command::Serve { peer, listen } => {
             let started = Instant::now();
@@ -357,9 +370,55 @@ fn load(input: impl Read, wanted: u16) -> io::Result<Table> {
     })
 }
 
+/// Each block of 64 routes shares a path. ASNs come from the private range.
+fn synthetic(ipv4: u32, ipv6: u32) -> Table {
+    let peer = Peer {
+        bgp_id: Ipv4Addr::new(192, 0, 2, 1),
+        addr: Ipv4Addr::LOCALHOST.into(),
+        asn: 64501,
+    };
+    let mut groups = Vec::new();
+    for (v6, count) in [(false, ipv4), (true, ipv6)] {
+        for start in (0..count).step_by(64) {
+            let mut attrs = vec![
+                PathAttr::Origin(Origin::Igp),
+                PathAttr::AsPath(AsPath::sequence([peer.asn, 4_200_000_000 + start / 64])),
+            ];
+            let next_hop = if v6 {
+                Some(NextHop::V6 {
+                    global: "2001:db8::1".parse().unwrap(),
+                    link_local: None,
+                })
+            } else {
+                attrs.push(PathAttr::NextHop(peer.bgp_id));
+                None
+            };
+            let mut prefixes = Vec::new();
+            for n in start..count.min(start + 64) {
+                prefixes.push(if v6 {
+                    let address = (0x20010db8u128 << 96) | (u128::from(n) << 64);
+                    Prefix::V6(Prefix6::new(address.into(), 64).expect("valid /64"))
+                } else {
+                    Prefix::V4(Prefix4::new((0x0a000000 + (n << 4)).into(), 28).expect("valid /28"))
+                });
+            }
+            groups.push(Group {
+                attrs,
+                next_hop,
+                prefixes,
+            });
+        }
+    }
+    Table {
+        peer,
+        groups,
+        routes: [ipv4 as usize, ipv6 as usize],
+    }
+}
+
 async fn serve(table: Arc<Table>, listen: SocketAddr) -> io::Result<()> {
     let listener = TcpListener::bind(listen).await?;
-    eprintln!("listening on {listen}");
+    eprintln!("listening on {}", listener.local_addr()?);
     loop {
         let (stream, remote) = listener.accept().await?;
         let table = table.clone();

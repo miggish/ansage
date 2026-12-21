@@ -1,0 +1,75 @@
+---
+title: Load testing
+description: Measure BGP table ingestion, peer disconnects and memory use on Linux.
+---
+
+## Replay on loopback
+
+Run from the repository root with Linux, Bun, just and stable Rust. Each
+command starts a fresh release daemon and a synthetic peer on a free
+loopback port. The daemon imports from that peer, exports nothing and
+leaves the kernel routing table alone.
+
+```sh
+# IPv4 routes, IPv6 routes, cycles
+just replay 1000000 0 6 > ipv4.csv
+just replay 0 1000000 6 > ipv6.csv
+just replay 800000 200000 30 > mixed.csv
+```
+
+The peer sends IPv4 /28s within 10.0.0.0/8 and IPv6 /64s within
+2001:db8::/32. Every 64 consecutive prefixes share a two-AS path.
+Each family supports up to 1,048,576 prefixes. This tests the same
+workload on each run. Real tables have different path diversity,
+prefix lengths and policy costs. For a captured table, see the MRT
+commands in `crates/ansage-bgp/examples/replay.rs`.
+
+The first load includes daemon startup. Later loads start at the enable
+command and end when the control socket reports both expected counts.
+Clear time includes disabling the peer and waiting for both families and
+the attribute pool to empty. Both measurements include CLI and polling
+overhead, with a 5 ms sleep between polls.
+
+Compare medians and ranges after the first cycle. Report CPU, Rust version,
+build profile, counts and number of cycles alongside results. Keep other
+loads on the host similar. Repeat runs before setting thresholds.
+
+- `loaded_kib` and `idle_kib` are daemon RSS samples from Linux procfs.
+- `peak_kib` is the daemon's lifetime high-water mark through that cycle.
+- Threads and open descriptors are sampled at both points. Threads do not
+  measure the number of Tokio tasks.
+- Allocators may keep freed pages. Compare later idle samples and check
+  route and attribute counts before diagnosing a leak.
+
+## Consumers and queues
+
+The peer task stops reading BGP at 64 pending RIB messages. The shared
+RIB channel holds 1,024 messages. The RIB handles up to 256 additional
+messages after the first before flushing, so a busy input cannot defer
+output indefinitely.
+
+A peer requests another export batch when its data queue has space.
+A batch handles up to 20,000 prefixes at a time. The writer has four
+data slots and 16 control slots. Check the peer's `data_drops` and
+`control_drops` counters if either queue fills. The RIB tracks pending
+exports by prefix, so repeated changes to one prefix coalesce. Distinct
+prefixes still consume memory. A refresh preserves the last advertisement
+until the RIB can decide whether to resend or withdraw it.
+
+The FIB worker owns its kernel socket on a separate thread. Its standard
+library channel is unbounded. Route batches use a readiness handshake
+with the RIB. Other messages on the channel do not share that limit.
+Test kernel recovery with `just e2e K2 K3` and a stalled peer with
+`just e2e O4`. Stop the test networks with `just e2e-down`.
+
+## Socket ownership
+
+The Netlink socket owns its descriptor. A receive peeks at the datagram
+length, grows the buffer, then reads into initialized storage. The returned
+slice borrows the socket until the caller finishes reading it.
+
+An established BGP session registers a borrowed file descriptor for
+the panic hook. Remove the registration before closing the connection
+so a reused descriptor cannot receive a stale notification. The writer
+and panic hook share a lock covering partial BGP writes. A Cease must
+start on a message boundary.

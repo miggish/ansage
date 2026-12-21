@@ -11,6 +11,12 @@ watch:
 
 rustfmt_nightly := "nightly-2026-11-09"
 
+# Rust checks from CI. Website checks are separate.
+check:
+    cargo +{{rustfmt_nightly}} fmt --all --check
+    cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+    cargo +stable test --workspace --locked
+
 fmt:
     cargo +{{rustfmt_nightly}} fmt --all
     cd website && bun run format
@@ -121,3 +127,8 @@ fuzz-list:
 fuzz target *args:
     mkdir -p {{fuzz_dir}}/corpus/{{target}}
     cargo +nightly fuzz run --fuzz-dir {{fuzz_dir}} {{target}} {{fuzz_dir}}/corpus/{{target}} -- {{args}}
+
+# Loopback BGP benchmark. Arguments are IPv4 count, IPv6 count and cycles.
+replay *args:
+    cargo +stable build --release --locked --bin ansage --example replay
+    bun test/replay.mjs {{args}}
