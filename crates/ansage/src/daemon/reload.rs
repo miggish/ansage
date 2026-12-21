@@ -202,12 +202,25 @@ pub(super) struct Reloads {
 }
 
 impl Reloads {
+    pub fn new(recovered: bool) -> Self {
+        Self {
+            outcome: recovered.then_some("recovered"),
+            ..Self::default()
+        }
+    }
+
     fn record(&mut self, outcome: &'static str, error: Option<String>) {
         self.outcome = Some(outcome);
         self.error = error;
     }
 
-    fn status(&self, running: &Config, disk: Option<&Config>) -> Value {
+    fn status(&self, daemon: &Daemon, disk: Option<&Config>) -> Value {
+        let running = &daemon.config;
+        let recovery = match &daemon.recovery {
+            None => "disabled",
+            Some(store) if store.saved() => "saved",
+            Some(_) => "enabled",
+        };
         let disk = match disk.map(|new| plan(running, new)) {
             None => "invalid",
             Some(Err(_)) => "restart_required",
@@ -223,6 +236,7 @@ impl Reloads {
             remaining_seconds,
             error: self.error.clone(),
             disk: disk.into(),
+            recovery: recovery.into(),
             asn: running.asn,
             router_id: running.router_id,
             neighbors: running.neighbors.iter().map(|n| n.socket_addr()).collect(),
@@ -293,22 +307,48 @@ impl Reloads {
             }
         }
         match action {
-            ReloadAction::Status(disk) => Ok(self.status(&daemon.config, disk.as_deref())),
+            ReloadAction::Status(disk) => Ok(self.status(daemon, disk.as_deref())),
             ReloadAction::Preview => Ok(json!(daemon.prepare_reload()?.1)),
-            ReloadAction::Confirm | ReloadAction::Rollback => {
+            ReloadAction::Confirm => {
+                let pending = self
+                    .pending
+                    .as_ref()
+                    .ok_or("no reload awaiting confirmation")?;
+                if daemon.recovery.is_some() {
+                    let disk = Config::load(&daemon.path).map_err(
+                        |_| "cannot confirm: configuration file is invalid or unreadable",
+                    )?;
+                    if disk.source() != daemon.config.source()
+                        || !plan(&daemon.config, &disk)?.is_empty()
+                    {
+                        return Err(
+                            "cannot confirm: configuration changed on disk during the trial".into(),
+                        );
+                    }
+                }
+                let permit = daemon
+                    .rib
+                    .try_reserve()
+                    .map_err(|_| "cannot confirm: RIB unavailable or busy, retry before timeout")?;
+                if Instant::now() >= pending.deadline {
+                    return Err("confirmation deadline elapsed".into());
+                }
+                if let Some(store) = &mut daemon.recovery {
+                    store
+                        .clear()
+                        .map_err(|err| format!("cannot clear recovery state: {err}"))?;
+                }
+                permit.send(RibMsg::ConfirmOwn);
+                self.pending = None;
+                self.record("confirmed", None);
+                info!("reload confirmed");
+                Ok(json!({"confirmed":true}))
+            }
+            ReloadAction::Rollback => {
                 let pending = self
                     .pending
                     .take()
                     .ok_or("no reload awaiting confirmation")?;
-                if matches!(action, ReloadAction::Confirm) {
-                    if daemon.rib.send(RibMsg::ConfirmOwn).await.is_err() {
-                        self.pending = Some(pending);
-                        return Err("cannot confirm: the RIB is not running".into());
-                    }
-                    self.record("confirmed", None);
-                    info!("reload confirmed");
-                    return Ok(json!({"confirmed":true}));
-                }
                 let restored = restore(daemon, pending.previous)
                     .await
                     .inspect_err(|err| self.record("rollback_failed", Some(err.clone())))?;
@@ -325,7 +365,16 @@ impl Reloads {
                 let applied = reload_logged(daemon, config, changes, PrefixReload::Apply)
                     .await
                     .inspect_err(|err| self.record("apply_failed", Some(err.clone())))?;
-                if !applied.is_empty() {
+                let recovered = daemon.recovery.as_ref().is_some_and(|s| s.saved());
+                if let Some(store) = &mut daemon.recovery {
+                    store.clear().map_err(|err| {
+                        let message =
+                            format!("config applied but could not clear recovery state: {err}");
+                        self.record("recovery_clear_failed", Some(message.clone()));
+                        message
+                    })?;
+                }
+                if recovered || !applied.is_empty() {
                     self.record("applied", None);
                 }
                 Ok(json!(applied))
@@ -340,6 +389,11 @@ impl Reloads {
                     >= usize::from(SourceId::MAX)
                 {
                     return Err("not enough neighbor IDs for rollback; restart ansage".into());
+                }
+                if let Some(store) = &mut daemon.recovery {
+                    store.save(&daemon.config).map_err(|err| {
+                        format!("timed reload refused: cannot save recovery state: {err}")
+                    })?;
                 }
                 let previous = daemon.config.clone();
                 let result = reload_logged(daemon, config, changes, PrefixReload::Trial).await;
@@ -394,6 +448,7 @@ mod tests {
         for recover in [true, false] {
             let (rib, mut rx) = mpsc::channel(1);
             let mut daemon = Daemon {
+                recovery: None,
                 path: path.clone(),
                 config: toml::from_str(base).unwrap(),
                 peers: Vec::new(),
@@ -427,7 +482,7 @@ mod tests {
             } else {
                 "rollback failed"
             }));
-            let status = reloads.status(&daemon.config, None);
+            let status = reloads.status(&daemon, None);
             assert_eq!(
                 status["outcome"],
                 if recover {

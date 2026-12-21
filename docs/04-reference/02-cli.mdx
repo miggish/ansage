@@ -231,13 +231,15 @@ partly applied. Check the `error` field and verify the actual routes.
 
 The daemon keeps the outcome in memory. Previewing a change, rejecting an
 invalid file or refusing an overlapping request leaves the previous outcome
-visible. A restart resets the outcome to `startup`.
+visible. After a restart, the outcome is `recovered` if ansage booted from the
+saved configuration, or `startup` otherwise. The `recovery` field shows
+`disabled`, `enabled` or `saved`. See [restart recovery](/docs/guides/reload#recovery-after-a-restart).
 
 ### `ansage confirm`, `ansage rollback`
 
 Confirm the pending reload or restore its previous running configuration
 immediately. Both fail if no confirmation is pending. Neither writes the
-config file. After rollback, correct the file before restarting or reloading.
+config file. After rollback, correct the file and run an ordinary reload to clear the saved copy.
 See [timed reloads](/docs/guides/reload#roll-back-if-you-lose-access).
 
 ### `ansage upgrade [--binary PATH] [--dry-run] [--force] [--timeout SECONDS]`

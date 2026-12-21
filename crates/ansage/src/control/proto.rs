@@ -417,6 +417,7 @@ pub struct ReloadStatus {
     pub remaining_seconds: Option<u64>,
     pub error: Option<String>,
     pub disk: String,
+    pub recovery: String,
     pub asn: u32,
     pub router_id: Ipv4Addr,
     pub neighbors: Vec<SocketAddr>,

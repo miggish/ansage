@@ -16,6 +16,11 @@ neighbor), ansage and its neighbors use Graceful Restart (RFC 4724) with the N b
 
 ## Deploying a new binary
 
+Before an upgrade, finish any pending timed reload. If `ansage reload --status`
+shows a saved configuration, [reconcile the file](/docs/guides/reload#recovery-after-a-restart)
+first. The upgrade checks the operator’s file. An older binary can ignore
+the saved configuration entirely.
+
 ```sh
 ansage upgrade --dry-run                  # per neighbor: keeps or withdraws our routes
 install -m 0755 ansage /usr/local/bin/ansage.new

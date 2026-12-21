@@ -6,6 +6,7 @@ new=$(realpath "${2:?candidate binary}")
 work=$(mktemp -d)
 unset NOTIFY_SOCKET
 export ANSAGE_SUPERVISED=1
+export ANSAGE_STATE_DIR="$work/state"
 cd "$work"
 cleanup() {
     for pid in $(jobs -pr); do kill "$pid" 2>/dev/null || true; done
@@ -48,7 +49,13 @@ client doctor --json | jq -e '.healthy and .rib.prefixes_ipv4 == 1'
 config 198.51.100.0/24
 client reload --dry-run --json | jq -e '.announce == ["198.51.100.0/24"] and .withdraw == ["192.0.2.0/24"]'
 client --json show summary | jq -e '.announce == ["192.0.2.0/24"]'
+client reload --confirm-within 30s
+client reload --status --json | jq -e '.outcome == "awaiting_confirmation" and .recovery == "saved"'
+client rollback
+client --json show summary | jq -e '.announce == ["192.0.2.0/24"]'
+client reload --status --json | jq -e '.disk == "different" and .recovery == "saved"'
 client reload
+client reload --status --json | jq -e '.disk == "in_sync" and .recovery == "enabled"'
 client --json show summary | jq -e '.announce == ["198.51.100.0/24"]'
 echo 'asn = "bad"' >ansage.toml
 if client reload --dry-run; then exit 1; fi

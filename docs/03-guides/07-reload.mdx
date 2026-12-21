@@ -61,16 +61,54 @@ The timer starts after application succeeds. Sessions may take longer to
 reconnect. If application partly fails, ansage attempts recovery immediately
 and reports the outcome.
 
-<Callout type="warn" title="Rollback changes the running daemon only">
-The daemon never edits the file. After rollback, restore or correct the file
-before the next reload or restart. The timer and saved configuration live
-in memory. A crash or service restart discards both and starts from disk.
-</Callout>
-
 Only one timed reload can be pending. Previews remain available. Ansage
 refuses another reload, SIGHUP or a control-socket restart while it waits.
 Any authorized control client can confirm or roll back the pending change.
-Confirmation keeps the applied configuration even if the file changed again.
+
+## Recovery after a restart
+
+Check `ansage reload --status` before using a timed reload. The packaged
+systemd unit enables recovery in `/var/lib/ansage`. When upgrading an existing
+installation, install the new unit too and restart the service to pick up
+its environment. Other supervisors can set `ANSAGE_STATE_DIR` to an absolute
+path on persistent storage. Use a separate directory for each daemon, owned
+by the service user with mode `0700`. The parent directory must exist.
+
+| Recovery | What happens on startup |
+| --- | --- |
+| `disabled` | No state directory is configured. A restart loses the timer and reads the operator's file, even if the trial was never confirmed. |
+| `enabled` | There is no saved trial. Startup reads the operator's file. |
+| `saved` | Startup uses the configuration from before the timed reload. The trial ends, and status reports `recovered`. |
+
+With recovery enabled, ansage saves the previous TOML before applying a
+timed change. Failure to save stops the reload. Confirmation checks the
+file again. If it changed during the trial, restore the exact candidate
+before confirming or roll back. Confirmation removes the saved copy.
+
+<Callout type="warn" title="Reconcile the file after rollback">
+Ansage never rewrites your config. After a timeout, manual rollback or
+recovered startup, the edited file may still contain the failed change.
+A successful ordinary reload, including SIGHUP, applies that file and clears
+the saved copy. Check it before reloading.
+</Callout>
+
+1. Check `ansage reload --status` and restore or correct the operator's file.
+2. Run `ansage reload --dry-run` and review the plan.
+3. Run `ansage reload` even if the preview shows no changes. Verify that
+   recovery is `enabled` and the file has no changes left to apply.
+
+The saved copy is `rollback.json` (mode `0600`). Protect it like the original
+config because it includes inline passwords. Referenced `password_file`
+contents are read again relative to the original config directory. Keep
+that path and those files available. If the saved copy is corrupt, belongs
+to another config path or fails validation, startup stops. To recover
+manually, stop the service, restore and validate a known-good file with
+`ansage check -c PATH`, move the saved copy aside securely, then start the
+service and check the routes.
+
+Restart recovery covers configuration only. Like any restart, it discards
+runtime withdrawals and leases. Keep health-managed prefixes out of the
+static list if they must start withdrawn.
 
 ## Health checks during a timed reload
 

@@ -47,7 +47,7 @@ timeout 45 bash test/upgrade.sh /path/to/previous/ansage /path/to/candidate/ansa
 The test uses a private socket and a supervisor that starts the candidate
 after the old daemon exits with status 75. It checks that previewing a
 change against either generation leaves the active prefixes alone, then
-checks the candidate's diagnostics, reload and invalid-config handling.
+checks the candidate's diagnostics, timed rollback, saved recovery state, ordinary reload and invalid-config handling.
 The test uses no external peers. The Graceful Restart and kernel scenarios
 in the [interoperability suite](/docs/development/e2e) cover forwarding.
 

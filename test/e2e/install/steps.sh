@@ -91,5 +91,19 @@ expect "systemctl reload" systemctl reload ansage
 expect "active" systemctl is-active ansage
 systemd-analyze security ansage 2>/dev/null | tail -1
 
+step "10. persistent recovery under systemd"
+expect "private state directory" sh -c '[ "$(stat -c %U:%a /var/lib/ansage)" = ansage:700 ]'
+cp "$CONF" /tmp/original.toml
+sed 's/192.0.2.0/198.51.100.0/' /tmp/original.toml >"$CONF"
+expect "timed reload" ansage reload --confirm-within 60s
+expect "private saved configuration" sh -c '[ "$(stat -c %U:%a /var/lib/ansage/rollback.json)" = ansage:600 ]'
+expect "restart during trial" systemctl restart ansage
+expect "recovery reported" sh -c 'ansage reload --status | grep -q "^Reload: recovered"'
+expect "previous announcements restored" sh -c 'ansage show summary | grep -Fq "192.0.2.0/24"'
+expect "operator file unchanged" grep -Fq "198.51.100.0/24" "$CONF"
+cat /tmp/original.toml >"$CONF"
+expect "reconcile" systemctl reload ansage
+expect "recovery file cleared" test ! -e /var/lib/ansage/rollback.json
+
 echo "failed: $failed"
 [ "$failed" = 0 ]

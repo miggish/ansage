@@ -21,6 +21,9 @@ User=ansage
 Group=ansage
 RuntimeDirectory=ansage
 RuntimeDirectoryMode=0750
+StateDirectory=ansage
+StateDirectoryMode=0700
+Environment=ANSAGE_STATE_DIR=/var/lib/ansage
 Restart=on-failure
 RestartSec=5s
 # `ansage upgrade` ends the sessions so that neighbors with Graceful Restart

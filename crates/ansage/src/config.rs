@@ -28,6 +28,17 @@ pub enum ConfigError {
     Invalid(String),
 }
 
+// Retain the exact source for timed reload recovery. It may contain inline
+// credentials. Never include it in debug output or control responses.
+#[derive(Clone, Default)]
+struct ConfigText(String);
+
+impl std::fmt::Debug for ConfigText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 /// ansage configuration file (TOML).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +99,8 @@ pub struct Config {
     /// Named filters for a neighbor's `import` and `export`.
     #[serde(default, rename = "filter")]
     pub filters: BTreeMap<String, Filter>,
+    #[serde(skip)]
+    original: ConfigText,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -626,12 +639,21 @@ impl Config {
             path: path.to_owned(),
             source,
         })?;
+        Self::from_source(path, text)
+    }
+
+    pub fn source(&self) -> &str {
+        &self.original.0
+    }
+
+    pub(crate) fn from_source(path: &Path, text: String) -> Result<Self, ConfigError> {
         let mut config: Config = toml::from_str(&text).map_err(|source| ConfigError::Parse {
             path: path.to_owned(),
             source,
         })?;
         config.read_password_files(path.parent().unwrap_or(Path::new(".")))?;
         config.validate()?;
+        config.original = ConfigText(text);
         Ok(config)
     }
 

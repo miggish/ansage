@@ -151,6 +151,17 @@ pub fn reload_status(v: &Value) -> String {
     if let Some(err) = v["error"].as_str() {
         let _ = writeln!(out, "Error: {err}");
     }
+    if let Some(state) = v["recovery"].as_str() {
+        let boot = if state == "saved" {
+            "saved pre-reload config"
+        } else {
+            "config file"
+        };
+        let _ = writeln!(
+            out,
+            "Restart recovery: {state}. Next start uses the {boot}."
+        );
+    }
     let disk = match v["disk"].as_str() {
         Some("in_sync") => "no changes planned",
         Some("different") => "differs from running config (ansage reload --dry-run to inspect)",

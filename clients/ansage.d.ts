@@ -53,6 +53,7 @@ export interface ReloadStatus {
     remaining_seconds: number | null;
     error: string | null;
     disk: string;
+    recovery: string;
     asn: number;
     router_id: string;
     neighbors: Array<string>;

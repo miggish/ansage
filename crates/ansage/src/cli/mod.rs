@@ -54,7 +54,7 @@ pub enum Command {
         /// Preview the plan without changing the running configuration.
         #[arg(long)]
         dry_run: bool,
-        /// Roll back in memory unless confirmed within this many seconds. Does
+        /// Roll back unless confirmed within this many seconds. Does
         /// not edit the file.
         #[arg(long, conflicts_with = "dry_run", value_parser = parse_seconds)]
         confirm_within: Option<std::num::NonZeroU32>,
@@ -197,7 +197,7 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
         }),
         Command::Rollback => call(socket, json, Request::Rollback, |v| {
             format!(
-                "{}Running config restored. Update the file before reloading or restarting.\n",
+                "{}Running config restored. Reconcile the file and run ansage reload.\n",
                 show::reload(v, false)
             )
         }),

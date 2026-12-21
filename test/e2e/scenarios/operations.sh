@@ -679,3 +679,43 @@ scn_O16() {
     ansage_show srv-c summary | jq -e --arg p "$v4" '
         .leases[0].prefix == $p and .leases[0].remaining_seconds > 60' >/dev/null
 }
+
+scenario O17 default - "durable reload recovery: crash, repeated restart, reconciliation and confirmation"
+scn_O17() {
+    local p=198.18.0.0/24
+    local candidate='"198.51.100.0/24", "2001:db8:2::/48", "198.18.0.0/24"'
+    allow_flap srv-c
+    trap 'srv_c_use ansage.toml' EXIT
+    srv_c_conf o17
+    SRV_C_STATE_DIR=/var/lib/ansage srv_c_use gen-o17.toml
+    wait_until 15 prefix_present 198.51.100.0/24
+    on srv-c ansage reload --status --json | jq -e '.recovery == "enabled"' >/dev/null
+    srv_c_conf o17 announce="$candidate"
+    on srv-c ansage reload --confirm-within 60s
+    wait_until 5 prefix_present "$p"
+    # A later edit must not be silently accepted by confirm.
+    srv_c_conf o17 asn=64599
+    if on srv-c ansage confirm; then fail "confirmed a different file"; fi
+    srv_c_conf o17 announce="$candidate"
+    compose kill -s KILL srv-c
+    server_start srv-c
+    wait_until 20 prefix_absent "$p"
+    on srv-c ansage reload --status --json | jq -e '
+        .outcome == "recovered" and .recovery == "saved" and .disk == "different"' >/dev/null
+    compose restart -t 5 srv-c
+    wait_until 20 prefix_absent "$p"
+    srv_c_conf o17
+    on srv-c ansage reload
+    on srv-c ansage reload --status --json | jq -e '.recovery == "enabled" and .disk == "in_sync"' >/dev/null
+
+    srv_c_conf o17 announce="$candidate"
+    on srv-c ansage reload --confirm-within 30s
+    on srv-c ansage rollback
+    compose restart -t 5 srv-c
+    wait_until 20 prefix_absent "$p"
+    on srv-c ansage reload --confirm-within 30s
+    on srv-c ansage confirm
+    compose restart -t 5 srv-c
+    wait_until 20 prefix_present "$p"
+    on srv-c ansage reload --status --json | jq -e '.recovery == "enabled" and .outcome == "startup"' >/dev/null
+}

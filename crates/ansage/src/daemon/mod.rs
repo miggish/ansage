@@ -21,6 +21,7 @@
 
 mod peer;
 mod plan;
+mod recovery;
 mod reload;
 mod stop;
 mod systemd;
@@ -78,6 +79,7 @@ pub enum Exit {
 }
 
 pub struct Daemon {
+    recovery: Option<recovery::Store>,
     path: PathBuf,
     config: Config,
     /// In config order.
@@ -96,7 +98,19 @@ pub struct Daemon {
 pub async fn run(path: &Path) -> Result<Exit, String> {
     crate::peer::crash::install();
     let started = Timestamp::now();
-    let config = Config::load(path).map_err(|err| err.to_string())?;
+    let recovery = std::env::var_os("ANSAGE_STATE_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| recovery::Store::open(PathBuf::from(dir), path))
+        .transpose()?;
+    let config = match &recovery {
+        Some(store) if store.saved() => {
+            tracing::warn!(
+                "starting from the pre-reload configuration; reconcile the file and run ansage reload"
+            );
+            store.load()?
+        }
+        _ => Config::load(path).map_err(|err| err.to_string())?,
+    };
 
     let (rib_tx, rib_rx) = mpsc::channel(RIB_QUEUE);
     // Before any session: missing rights end the start here.
@@ -118,6 +132,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         info!(%addr, "listening");
     }
     let mut daemon = Daemon {
+        recovery,
         path: path.to_owned(),
         config,
         peers: Vec::new(),
@@ -173,7 +188,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
 
     let mut terminate = signal(SignalKind::terminate()).map_err(|err| err.to_string())?;
     let mut hangup = signal(SignalKind::hangup()).map_err(|err| err.to_string())?;
-    let mut reloads = Reloads::default();
+    let mut reloads = Reloads::new(daemon.recovery.as_ref().is_some_and(recovery::Store::saved));
     let exit = loop {
         tokio::select! {
             result = tokio::signal::ctrl_c() => {

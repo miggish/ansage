@@ -45,6 +45,7 @@ With `Type=notify-reload` (or `Type=notify`) ansage reports through `NOTIFY_SOCK
 | `RUST_LOG` | log filter, default `info`; e.g. `ansage=debug` |
 | `NO_COLOR` | no colors in text logs (colors are only used on a terminal anyway) |
 | `NOTIFY_SOCKET` | set by systemd; enables the notifications above |
+| `ANSAGE_STATE_DIR` | private persistent directory for [timed reload recovery](/docs/guides/reload#recovery-after-a-restart), set by the packaged service |
 | `ANSAGE_SUPERVISED=1` | tells `ansage upgrade` that a supervisor restarts ansage on exit 75, see [Run without systemd](/docs/guides/without-systemd) |
 | `ANSAGE_VERSION`, `ANSAGE_BASE_URL` | installer only, see [Install](/docs/getting-started/install#installer-options) |
 
@@ -57,6 +58,7 @@ With `Type=notify-reload` (or `Type=notify`) ansage reports through `NOTIFY_SOCK
 | `/etc/ansage/*` | e.g. `password_file` keys | root:ansage, 0640 |
 | `/etc/ansage/*.bak.TIME` | files the installer replaced | |
 | `/etc/systemd/system/ansage.service` | the unit | root, 0644 |
+| `/var/lib/ansage/rollback.json` | previous configuration during a timed reload or after rollback, may contain credentials | ansage:ansage, 0600 |
 | `/run/ansage/ansage.sock` | control socket (`control_socket`) | ansage:ansage, 0660 |
 
 `ansage` without `--config` reads `./ansage.toml`; the client commands use `--socket`, else the
