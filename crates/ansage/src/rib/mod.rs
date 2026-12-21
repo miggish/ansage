@@ -98,9 +98,22 @@ impl PeerState {
     }
 }
 
+enum PendingExport {
+    Recheck,
+    Refresh,
+}
+
+impl Outbound {
+    fn recheck(&mut self, prefixes: impl IntoIterator<Item = Prefix>) {
+        for prefix in prefixes {
+            self.dirty.entry(prefix).or_insert(PendingExport::Recheck);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Outbound {
-    dirty: HashSet<Prefix>,
+    dirty: HashMap<Prefix, PendingExport>,
     /// Adj-RIB-Out: what we last announced, by the source attribute set.
     advertised: HashMap<Prefix, AttrId>,
     /// Families still waiting for their End-of-RIB.

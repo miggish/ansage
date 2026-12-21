@@ -9,7 +9,7 @@ use bytes::{Bytes, BytesMut};
 use tracing::{debug, info, warn};
 
 use super::{
-    DEFAULT_LOCAL_PREF, EXPORT_BATCH, Outbound, PeerState, Rib, family_index,
+    DEFAULT_LOCAL_PREF, EXPORT_BATCH, Outbound, PeerState, PendingExport, Rib, family_index,
     msg::{Announce, ExportBatch, PeerMsg, PeerSettings},
     pool::AttrId,
     table::{Change, LOCAL, Route, SourceId},
@@ -204,7 +204,7 @@ impl Rib {
                 }
             };
             if dirty {
-                state.out.dirty.insert(prefix);
+                state.out.recheck([prefix]);
             }
         }
     }
@@ -214,7 +214,7 @@ impl Rib {
     pub(super) fn default_routes_dirty(&mut self) {
         for state in self.peers.values_mut() {
             if state.settings.default_route {
-                state.out.dirty.extend(default_routes());
+                state.out.recheck(default_routes());
             }
         }
     }
@@ -339,21 +339,10 @@ impl Rib {
             return;
         }
         info!(peer, ?afi, "route refresh requested");
-        // Forget what was sent, so everything goes out again.
-        let resend: Vec<Prefix> = state
-            .out
-            .advertised
-            .keys()
-            .filter(|p| p.afi() == afi)
-            .copied()
-            .collect();
-        let mut released = Vec::new();
-        for prefix in &resend {
-            released.extend(state.out.advertised.remove(prefix));
-        }
-        state.out.dirty.extend(resend);
-        for attrs in released {
-            self.pool.release(attrs);
+        // Keep the last advertisement until the peer is ready. A policy
+        // change or route loss before then may still require a withdrawal.
+        for &prefix in state.out.advertised.keys().filter(|p| p.afi() == afi) {
+            state.out.dirty.insert(prefix, PendingExport::Refresh);
         }
     }
 
@@ -370,18 +359,21 @@ impl Rib {
             if !batch.is_empty() || state.out.dirty.is_empty() {
                 break;
             }
-            let take: Vec<Prefix> = state.out.dirty.iter().take(EXPORT_BATCH).copied().collect();
+            let take: Vec<Prefix> = state.out.dirty.keys().take(EXPORT_BATCH).copied().collect();
             let decided: Vec<(Prefix, Option<Vec<PathAttr>>)> = take
                 .into_iter()
                 .map(|prefix| (prefix, self.outgoing(peer, prefix)))
                 .collect();
             let state = self.peers.get_mut(&peer).expect("checked");
             for (prefix, wanted) in decided {
-                state.out.dirty.remove(&prefix);
+                let refresh = matches!(
+                    state.out.dirty.remove(&prefix),
+                    Some(PendingExport::Refresh)
+                );
                 // The Adj-RIB-Out holds a reference to each set it names.
                 let wanted = wanted.map(|attrs| self.pool.intern(&attrs, None));
                 let current = state.out.advertised.get(&prefix).copied();
-                if wanted == current {
+                if wanted == current && !(refresh && wanted.is_some()) {
                     if let Some(id) = wanted {
                         self.pool.release(id);
                     }

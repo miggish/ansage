@@ -1,0 +1,34 @@
+---
+title: Routing invariants
+description: What must stay true when routes change and peers reconnect.
+---
+
+## Candidates and attributes
+
+One RIB task owns the tables. Each prefix has at most one candidate per
+source. Source zero represents local routes. Replacing a route from the
+same source must leave the candidate count unchanged.
+
+The preferred candidate occupies the first slot. Other candidates may
+move when a route disappears. Compare them by source in tests. Removing
+the final candidate must remove the prefix itself.
+
+Each stored candidate holds a reference to its interned attributes.
+Release the reference returned by a replacement or withdrawal exactly
+once. Read any attributes needed for change processing before releasing
+the last reference. An attribute ID alone does not keep the set alive.
+
+## Delivery
+
+The RIB tracks pending changes per consumer. Peers request another batch
+with `Ready` and the kernel consumer uses `FibReady`. A stalled consumer
+must leave others free to make progress. When the same prefix changes
+several times between batches, check the final advertised state against
+the current export policy and the last advertisement.
+
+## Restart
+
+A qualifying disconnect can leave stale routes in the RIB. Test both a
+route refreshed by the returning peer and one it omits. End-of-RIB for
+that family removes the remaining stale routes. Also test expiry while
+the peer is down and after it reconnects without sending End-of-RIB.

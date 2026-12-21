@@ -24,7 +24,6 @@ use crate::{
 use super::{
     Outbound, PeerState, Rib, STALE_PATH_TIME, Stale, family_index,
     msg::{PeerMsg, PeerSettings, PeerUp},
-    prefer,
     table::SourceId,
 };
 
@@ -60,15 +59,13 @@ impl Rib {
         if state.settings.export != Export::None {
             state
                 .out
-                .dirty
-                .extend(self.v4.iter_best().map(|(p, _)| Prefix::V4(p)));
+                .recheck(self.v4.iter_best().map(|(p, _)| Prefix::V4(p)));
             state
                 .out
-                .dirty
-                .extend(self.v6.iter_best().map(|(p, _)| Prefix::V6(p)));
+                .recheck(self.v6.iter_best().map(|(p, _)| Prefix::V6(p)));
         }
         if state.settings.default_route {
-            state.out.dirty.extend(super::export::default_routes());
+            state.out.recheck(super::export::default_routes());
         }
         let provider = state.settings.role == Some(NeighborRole::Provider);
         if let Some(old) = self.peers.insert(peer, state) {
@@ -105,17 +102,15 @@ impl Rib {
         let old = std::mem::replace(&mut state.settings, settings.clone());
         if old.export != settings.export || old.default_route != settings.default_route {
             let advertised: Vec<Prefix> = state.out.advertised.keys().copied().collect();
-            state.out.dirty.extend(advertised);
+            state.out.recheck(advertised);
             state
                 .out
-                .dirty
-                .extend(self.v4.iter_best().map(|(p, _)| Prefix::V4(p)));
+                .recheck(self.v4.iter_best().map(|(p, _)| Prefix::V4(p)));
             state
                 .out
-                .dirty
-                .extend(self.v6.iter_best().map(|(p, _)| Prefix::V6(p)));
+                .recheck(self.v6.iter_best().map(|(p, _)| Prefix::V6(p)));
             if old.default_route || settings.default_route {
-                state.out.dirty.extend(super::export::default_routes());
+                state.out.recheck(super::export::default_routes());
             }
             info!(peer, "export policy changed, routes re-checked");
         }
@@ -125,9 +120,6 @@ impl Rib {
         if settings.import == Import::None {
             self.stale.remove(&peer);
             let removed = self.remove_routes(peer, [true, true]);
-            if let Some(state) = self.peers.get_mut(&peer) {
-                state.received = [0; 2];
-            }
             info!(peer, removed, "import policy is none now, routes removed");
             return;
         }
@@ -282,33 +274,20 @@ impl Rib {
 
     /// Removes the routes of `peer` from the tables selected by `[v4, v6]`.
     fn remove_routes(&mut self, peer: SourceId, tables: [bool; 2]) -> usize {
-        let mut changed = Vec::new();
-        let mut released = Vec::new();
-        {
-            let prefer = prefer(&self.pool, &self.peers, &self.stale, &self.unreachable);
-            if tables[0] {
-                self.v4.remove_source(peer, &prefer, |p, attrs, change| {
-                    released.push(attrs);
-                    if change.best_changed() {
-                        changed.push((Prefix::V4(p), change));
-                    }
-                });
-            }
-            if tables[1] {
-                self.v6.remove_source(peer, &prefer, |p, attrs, change| {
-                    released.push(attrs);
-                    if change.best_changed() {
-                        changed.push((Prefix::V6(p), change));
-                    }
-                });
+        // Keep only the keys for one family at a time. Process each change
+        // before removing the next route, even on a full-table disconnect.
+        let mut removed = 0;
+        if tables[0] {
+            for p in self.v4.prefixes_of(peer) {
+                self.withdraw(peer, Prefix::V4(p));
+                removed += 1;
             }
         }
-        let removed = released.len();
-        for attrs in released {
-            self.pool.release(attrs);
-        }
-        for (prefix, change) in changed {
-            self.mark_dirty(prefix, change);
+        if tables[1] {
+            for p in self.v6.prefixes_of(peer) {
+                self.withdraw(peer, Prefix::V6(p));
+                removed += 1;
+            }
         }
         removed
     }

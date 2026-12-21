@@ -1,5 +1,4 @@
-//! Routes pe        for prefix in self.prefixes_of(source) { prefix, best
-//! first.
+//! Routes by prefix, with the preferred candidate first.
 
 use std::{
     cmp::Reverse,
@@ -226,20 +225,6 @@ impl<P: Copy + Eq + Hash> Table<P> {
             );
         }
     }
-
-    /// Removes every route of `source`, calling `removed` for each.
-    pub fn remove_source(
-        &mut self,
-        source: SourceId,
-        prefer: &impl Prefer,
-        mut removed: impl FnMut(P, AttrId, Change),
-    ) {
-        for prefix in self.prefixes_of(source) {
-            if let Some((attrs, change)) = self.remove(&prefix, source, prefer) {
-                removed(prefix, attrs, change);
-            }
-        }
-    }
 }
 
 /// Moves the preferred route to the front.
@@ -341,6 +326,172 @@ fn keep_min<K: Ord>(alive: &mut Vec<usize>, key: impl Fn(usize) -> K) {
 mod tests {
     use super::*;
     use ansage_bgp::wire::{AsPath, Origin, PathAttr};
+
+    #[test]
+    fn short_update_sequences_match_a_two_peer_model() {
+        // Each base-six digit chooses a peer and either withdrawal or one
+        // of two preferences. All other attributes match, so ties go to
+        // the lower BGP identifier (peer 1).
+        for sequence in 0..6usize.pow(5) {
+            let mut p = Pool::new();
+            let mut table = Table::default();
+            let mut model = [None; 2];
+            let mut digits = sequence;
+            for step in 0..5 {
+                let peer = digits % 2;
+                let pref = [None, Some(100), Some(200)][digits / 2 % 3];
+                digits /= 6;
+                let source = peer as SourceId + 1;
+                let new = pref.map(|lp| (lp, route(source, p.set(&[64501], Some(lp), None))));
+                let old = std::mem::replace(&mut model[peer], new);
+                let prefer = DecisionProcess {
+                    unreachable: &HashSet::new(),
+                    pool: &p.pool,
+                    info,
+                };
+                let before = table.best(&1);
+                let (released, change) = match new {
+                    Some((_, r)) => {
+                        let (attrs, change) = table.upsert(1, r, &prefer);
+                        (attrs, Some(change))
+                    }
+                    None => table.remove(&1, source, &prefer).unzip(),
+                };
+                assert_eq!(released, old.map(|(_, r)| r.attrs));
+                if let Some(id) = released {
+                    p.pool.release(id);
+                }
+
+                let best = model
+                    .iter()
+                    .flatten()
+                    .max_by_key(|(lp, r)| (*lp, Reverse(r.source)))
+                    .map(|(_, r)| *r);
+                assert_eq!(table.best(&1), best, "sequence {sequence}, step {step}");
+                assert_eq!(change.is_some(), old.is_some() || new.is_some());
+                if let Some(change) = change {
+                    assert_eq!((change.before, change.after), (before, best));
+                }
+                let candidates = table.routes(&1);
+                assert_eq!(candidates.len(), model.iter().flatten().count());
+                assert_eq!(table.is_empty(), best.is_none());
+                let mut live = HashSet::new();
+                for &(lp, r) in model.iter().flatten() {
+                    assert!(candidates.contains(&r));
+                    assert_eq!(p.pool.summary(r.attrs).local_pref, Some(lp));
+                    live.insert(lp);
+                }
+                assert_eq!(p.pool.len(), live.len());
+            }
+        }
+    }
+
+    #[test]
+    fn rerank_and_remove_source_match_every_three_peer_subset() {
+        // Prefix n has a route from each peer whose bit is set in n.
+        for peer in 1..=3 {
+            let mut p = Pool::new();
+            let mut table = Table::default();
+            let unreachable = HashSet::new();
+            let mut model = HashMap::new();
+            for prefix in 1u8..8 {
+                let mut candidates = Vec::new();
+                for source in 1..=3 {
+                    if prefix & (1 << (source - 1)) != 0 {
+                        let r = route(source, p.set(&[64501], None, None));
+                        table.upsert(
+                            prefix,
+                            r,
+                            &DecisionProcess {
+                                unreachable: &unreachable,
+                                pool: &p.pool,
+                                info,
+                            },
+                        );
+                        candidates.push(r);
+                    }
+                }
+                model.insert(prefix, candidates);
+            }
+
+            // Promote one peer by giving it the lowest router ID.
+            let prefer = DecisionProcess {
+                unreachable: &unreachable,
+                pool: &p.pool,
+                info: |id| if id == peer { info(0) } else { info(id) },
+            };
+            let mut expected = HashMap::new();
+            for (&prefix, routes) in &mut model {
+                let before = routes.first().copied();
+                if routes.iter().any(|r| r.source == peer) {
+                    routes.sort_by_key(|r| r.source != peer);
+                    expected.insert(
+                        prefix,
+                        Change {
+                            before,
+                            after: routes.first().copied(),
+                        },
+                    );
+                }
+            }
+            table.rerank(
+                |r| r.source == peer,
+                &prefer,
+                |prefix, change| {
+                    assert_eq!(expected.remove(&prefix), Some(change));
+                },
+            );
+            assert!(expected.is_empty());
+            for (&prefix, routes) in &model {
+                assert_eq!(table.best(&prefix), routes.first().copied());
+            }
+
+            let mut released = Vec::new();
+            for prefix in table.prefixes_of(peer) {
+                let (attrs, change) = table.remove(&prefix, peer, &prefer).unwrap();
+                let routes = model.get_mut(&prefix).unwrap();
+                let removed = routes.remove(0);
+                assert_eq!(removed, route(peer, attrs));
+                assert_eq!(change.before, Some(removed));
+                assert_eq!(change.after, routes.first().copied());
+                released.push(attrs);
+            }
+            assert_eq!(released.len(), 4);
+            for attrs in released {
+                p.pool.release(attrs);
+            }
+            assert_eq!(p.pool.len(), 1);
+            assert_eq!(table.len(), 6);
+            for (prefix, routes) in model {
+                assert_eq!(table.best(&prefix), routes.first().copied());
+                assert_eq!(table.routes(&prefix).len(), routes.len());
+                for r in routes {
+                    assert!(table.routes(&prefix).contains(&r));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn equal_router_ids_break_ties_by_address_then_source() {
+        let mut p = Pool::new();
+        let attrs = p.set(&[64501], None, None);
+        let a = route(1, attrs);
+        let b = route(2, attrs);
+        for same_address in [false, true] {
+            let prefer = DecisionProcess {
+                unreachable: &HashSet::new(),
+                pool: &p.pool,
+                info: |id| SourceInfo {
+                    addr: info(if same_address { 1 } else { 3 - id }).addr,
+                    ..info(1)
+                },
+            };
+            let expected = if same_address { a } else { b };
+            assert_eq!(pick(&prefer, &[a, b]), expected);
+            assert_eq!(pick(&prefer, &[b, a]), expected);
+        }
+    }
 
     struct Pool {
         pool: AttrPool,
@@ -510,9 +661,10 @@ mod tests {
         table.upsert(2, route(1, a), &prefer);
         table.upsert(2, route(2, b), &prefer);
         let mut removed = Vec::new();
-        table.remove_source(1, &prefer, |prefix, attrs, change| {
-            removed.push((prefix, attrs, change.after))
-        });
+        for prefix in table.prefixes_of(1) {
+            let (attrs, change) = table.remove(&prefix, 1, &prefer).unwrap();
+            removed.push((prefix, attrs, change.after));
+        }
         removed.sort_by_key(|r| r.0);
         assert_eq!(removed, [(1, a, None), (2, a, Some(route(2, b)))]);
     }

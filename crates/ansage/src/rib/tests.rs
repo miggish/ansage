@@ -675,6 +675,27 @@ fn any_own_address_as_next_hop_is_not_used() {
     );
 }
 
+#[test]
+fn slow_peer_coalesces_changes_while_another_peer_keeps_up() {
+    let mut rib = rib(None);
+    let (a, _rx1) = up(1, 64501);
+    let (b, _rx2) = up(2, 64502);
+    run(&mut rib, vec![a, b]);
+    let prefix = "198.51.100.0/24";
+    for i in 0..101 {
+        let announce = i % 2 == 0;
+        let (_, out) = own(&mut rib, announce, &[prefix]);
+        assert!(out.iter().all(|(peer, _)| *peer == 1));
+        let fast = exports(out, 1);
+        assert_eq!(sent(&fast, prefix).is_some(), announce);
+        assert_eq!(withdrawn(&fast, prefix), !announce);
+        assert_eq!(rib.peers[&2].out.dirty.len(), 1);
+    }
+    let slow = exports(run(&mut rib, vec![RibMsg::Ready { peer: 2 }]), 2);
+    assert_eq!(only_group(slow).prefixes, [p(prefix)]);
+    assert!(rib.peers[&2].out.dirty.is_empty());
+}
+
 fn own(rib: &mut Rib, announce: bool, prefixes: &[&str]) -> (OwnChange, Vec<(SourceId, PeerMsg)>) {
     let (reply, mut rx) = oneshot::channel();
     let msg = RibMsg::Own {
@@ -1745,6 +1766,44 @@ const TRANSIT: &str = r#"
     action = "accept"
     prepend = 1
 "#;
+
+#[test]
+fn refresh_preserves_pending_policy_withdrawals() {
+    for refresh_first in [true, false] {
+        let (mut rib, _rxs) = transit_rib();
+        let update = learned(&[64501, 3356], &["8.8.8.0/24"]);
+        let got = step(&mut rib, vec![RibMsg::Update { peer: 1, update }]);
+        assert!(sent(&got[&2], "8.8.8.0/24").is_some());
+
+        let config: Config = toml::from_str(TRANSIT).unwrap();
+        let mut settings = PeerSettings::new(&config, &config.neighbors[1]);
+        settings.export = Export::None;
+        settings.default_route = false;
+        let mut pending = vec![
+            RibMsg::RouteRefresh {
+                peer: 2,
+                afi: Afi::IPV4,
+                safi: Safi::UNICAST,
+            },
+            RibMsg::PeerSettings {
+                peer: 2,
+                settings: Some(settings),
+            },
+        ];
+        if !refresh_first {
+            pending.reverse();
+        }
+        assert!(exports(run(&mut rib, pending), 2).is_empty());
+        let got = step(&mut rib, vec![]);
+        for prefix in ["8.8.8.0/24", "192.0.2.0/24", "0.0.0.0/0"] {
+            assert!(
+                withdrawn(&got[&2], prefix),
+                "missing withdrawal for {prefix}"
+            );
+            assert!(sent(&got[&2], prefix).is_none());
+        }
+    }
+}
 
 fn transit_rib() -> (Rib, Vec<mpsc::Receiver<PeerMsg>>) {
     let config: Config = toml::from_str(TRANSIT).unwrap();
