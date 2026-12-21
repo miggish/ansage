@@ -1,0 +1,54 @@
+name: maintenance
+
+on:
+  schedule:
+    - cron: "43 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit --file Cargo.lock
+      - run: cargo audit --file test/fuzz/Cargo.lock
+
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup component add llvm-tools-preview
+      - run: cargo install cargo-llvm-cov --locked
+      - run: cargo llvm-cov --workspace --locked --html --output-dir coverage
+      - uses: actions/upload-artifact@v7
+        with:
+          name: workspace-coverage
+          path: coverage/
+          if-no-files-found: error
+          retention-days: 14
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [decode, netlink]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo install cargo-fuzz --locked
+      - name: Run for five minutes
+        run: cargo +nightly fuzz run ${{ matrix.target }} --fuzz-dir test/fuzz -- -max_total_time=300
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: test/fuzz/artifacts/
+          retention-days: 14
