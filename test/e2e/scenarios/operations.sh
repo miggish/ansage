@@ -361,6 +361,22 @@ scn_O10() {
     api=$(o10_scrape '/api/rib?family=ipv4&limit=3') || fail "/api/rib failed"
     jq -e '.routes | length > 0' <<<"$api" >/dev/null || fail "/api/rib: $api"
     o10_scrape /api/reload >/dev/null 2>&1 && fail "/api/reload is not 404"
+    # Shortening a lease must replace the deadline in both summary views.
+    local prefix=198.18.0.0/24 ttl
+    for ttl in 30 5; do
+        on srv-c ansage announce "$prefix" --ttl "${ttl}s"
+        on srv-c ansage show summary | grep -Eq '^Lease: 198[.]18[.]0[.]0/24 \([0-9]+s remaining\)$' ||
+            fail "missing lease in CLI summary"
+        ansage_show srv-c summary | check_lease_summary "$prefix" "$ttl" ||
+            fail "wrong lease in CLI JSON"
+        o10_scrape /api/summary | check_lease_summary "$prefix" "$ttl" ||
+            fail "wrong lease in HTTP summary"
+    done
+    wait_until 10 prefix_absent "$prefix"
+    o10_scrape /api/summary | jq -e 'has("leases") | not' >/dev/null ||
+        fail "expired lease still in API"
+    ansage_show srv-c summary | jq -e 'has("leases") | not' >/dev/null ||
+        fail "expired lease still in CLI"
     # Counters move: a reset adds an established session.
     on srv-c ansage peer 10.201.0.2 reset >/dev/null
     wait_until 15 eval 'o10_scrape | grep -q "^ansage_peer_established_total{neighbor=\"10.201.0.2:179\",asn=\"64510\"} 2$"' ||
@@ -490,4 +506,176 @@ scn_O12() {
     t=$(elapsed "$start")
     measure "SIGTERM to Cease after an earlier drain" "$t"
     assert_le "SIGTERM after an earlier drain" "$t" 1.5
+}
+
+# Check both routers and the local RIB. A failed router query alone must
+# never count as a successful withdrawal.
+prefix_present() {
+    r1_has_from_c "$1" && r2_has_from_c "$1" &&
+        ansage_show srv-c summary | jq -e --arg p "$1" '.announce | index($p) != null' >/dev/null
+}
+
+prefix_absent() {
+    local routes
+    ansage_show srv-c summary | jq -e --arg p "$1" '.announce | index($p) == null' >/dev/null || return 1
+    [ "$(frr_path r1 "$1" 10.201.0.10)" = null ] || return 1
+    r1_has_from_c 198.51.100.0/24 || return 1
+    routes=$(bird r2 show route protocol srv_c) || return 1
+    grep -Fq '198.51.100.0/24 ' <<<"$routes" && ! grep -Fq "$1 " <<<"$routes"
+}
+
+scenario O13 default - "announcement leases: dual-stack expiry, renewal and unchanged reload"
+scn_O13() {
+    local before after started renewed
+    local v4=198.18.0.0/24 v6=2001:db8:3::/48
+    trap 'on srv-c ansage withdraw 198.18.0.0/24 2001:db8:3::/48 >/dev/null 2>&1' EXIT
+    if on srv-c ansage announce "$v4" --ttl 0s 2>/dev/null; then
+        fail "zero TTL accepted"
+    fi
+    prefix_absent "$v4" || fail "invalid TTL changed routing"
+    started=$(now)
+    on srv-c ansage announce "$v4" "$v6" --ttl 8s
+    wait_until 5 prefix_present "$v4"
+    wait_until 5 prefix_present "$v6"
+    before=$(ansage_show srv-c peers | jq -e "map(.counters.prefixes_announced) | add")
+    renewed=$(now)
+    on srv-c ansage announce "$v6" --ttl 16s
+    on srv-c ansage reload
+    prefix_present "$v4" || fail "reload lost the IPv4 lease"
+    wait_until 13 prefix_absent "$v4" || fail "IPv4 lease did not expire"
+    prefix_present 2001:db8:2::/48 || fail "IPv4 expiry disturbed configured IPv6"
+    awk -v t="$EPOCHREALTIME" -v start="$started" 'BEGIN { exit !(t - start >= 8) }' || fail "IPv4 expired early"
+    prefix_present "$v6" || fail "renewed IPv6 lease expired with IPv4"
+    wait_until 15 prefix_absent "$v6" || fail "renewed IPv6 lease did not expire"
+    prefix_present 2001:db8:2::/48 || fail "IPv6 expiry disturbed configured IPv6"
+    awk -v t="$EPOCHREALTIME" -v start="$renewed" 'BEGIN { exit !(t - start >= 16) }' || fail "IPv6 expired early"
+    after=$(ansage_show srv-c peers | jq -e "map(.counters.prefixes_announced) | add")
+    [ "$before" = "$after" ] || fail "renewal or reload reannounced prefixes ($before -> $after)"
+}
+
+scenario O14 default - "announcement leases: manual withdrawal, plain announce and restart"
+scn_O14() {
+    local v4=198.18.0.0/24 v6=2001:db8:3::/48
+    allow_flap srv-c
+    trap 'server_start srv-c; on srv-c ansage withdraw 198.18.0.0/24 2001:db8:3::/48 >/dev/null 2>&1' EXIT
+    on srv-c ansage announce "$v4" "$v6" --ttl 8s
+    wait_until 5 prefix_present "$v4"
+    wait_until 5 prefix_present "$v6"
+    on srv-c ansage withdraw "$v4"
+    wait_until 3 prefix_absent "$v4" || fail "manual withdrawal waited for expiry"
+    on srv-c ansage announce "$v6"
+    sleep 9
+    prefix_present "$v6" || fail "old timer withdrew a plain announcement"
+    on srv-c ansage announce "$v4" --ttl 120s
+    wait_until 5 prefix_present "$v4"
+    compose restart -t 5 srv-c
+    wait_until 20 prefix_absent "$v4" || fail "lease survived restart"
+    prefix_absent "$v6" || fail "plain runtime announcement survived restart"
+}
+
+check_lease_summary() {
+    jq -e --arg p "$1" --argjson ttl "$2" '
+        (.leases | length) == 1 and .leases[0].prefix == $p and
+        (.leases[0].remaining_seconds | . > ($ttl - 5) and . <= $ttl)' >/dev/null
+}
+
+scenario O15 default - "confirmed reload: timeout, explicit rollback, overlapping requests and confirmation"
+scn_O15() {
+    local v4=198.18.0.0/24 v6=2001:db8:3::/48 out
+    local candidate='"198.51.100.0/24", "2001:db8:2::/48", "198.18.0.0/24", "2001:db8:3::/48"'
+    trap 'srv_c_use ansage.toml' EXIT
+    srv_c_conf o15
+    srv_c_use gen-o15.toml
+    wait_until 15 prefix_present 198.51.100.0/24
+    on srv-c ansage reload --status --json | jq -e '
+        .outcome == "startup" and .disk == "in_sync" and .remaining_seconds == null and
+        .asn == 64502 and (.neighbors | length) == 2' >/dev/null
+    srv_c_conf o15 asn=64599
+    on srv-c ansage reload --status --json | jq -e '.disk == "restart_required"' >/dev/null
+    if on srv-c ansage reload --confirm-within 30s; then fail "restart-only change accepted"; fi
+    srv_c_conf o15 announce="$candidate"
+    if on srv-c ansage reload --confirm-within 0s; then fail "zero timeout accepted"; fi
+    if on srv-c ansage reload --confirm-within 30s --dry-run; then fail "preview accepted a timer"; fi
+    out=$(on srv-c ansage reload --confirm-within 8s --json)
+    jq -e '.confirm_within_seconds == 8 and (.announce | length == 2)' <<<"$out" >/dev/null
+    wait_until 5 prefix_present "$v4"
+    wait_until 5 prefix_present "$v6"
+    on srv-c ansage reload --status --json | jq -e '
+        .outcome == "awaiting_confirmation" and .disk == "in_sync" and
+        .remaining_seconds > 0 and .remaining_seconds <= 8 and
+        (.configured_prefixes | length) == 4' >/dev/null
+    on srv-c ansage reload --status | grep -q 'ansage confirm or ansage rollback'
+    # The client is gone. Even an invalid replacement file cannot prevent recovery.
+    srv_c_conf o15 top='invalid = "dummy-private-marker'
+    out=$(on srv-c ansage reload --status --json)
+    [[ $out != *dummy-private-marker* ]] || fail "parser excerpt exposed in status"
+    jq -e '.disk == "invalid"' <<<"$out" >/dev/null
+    wait_until 13 prefix_absent "$v4"
+    wait_until 5 prefix_absent "$v6"
+    on srv-c ansage reload --status --json | jq -e '
+        .outcome == "timed_out_rolled_back" and .remaining_seconds == null and
+        .error == null and (.configured_prefixes | length) == 2' >/dev/null
+    if on srv-c ansage confirm; then fail "late confirmation accepted"; fi
+
+    srv_c_conf o15 announce="$candidate"
+    on srv-c ansage reload --confirm-within 30s
+    wait_until 5 prefix_present "$v4"
+    srv_c_conf o15
+    on srv-c ansage reload --status --json | jq -e '.disk == "different"' >/dev/null
+    if on srv-c ansage reload; then fail "overlapping reload accepted"; fi
+    if on srv-c ansage reload --confirm-within 10; then fail "timer replaced"; fi
+    on srv-c ansage reload --dry-run --json | jq -e '.withdraw | length == 2' >/dev/null
+    on srv-c ansage rollback --json | jq -e '.rolled_back == true' >/dev/null
+    on srv-c ansage reload --status --json | jq -e '.outcome == "rolled_back" and .disk == "in_sync"' >/dev/null
+    wait_until 5 prefix_absent "$v4"
+    wait_until 5 prefix_absent "$v6"
+
+    srv_c_conf o15 announce="$candidate"
+    on srv-c ansage reload --confirm-within 4s
+    on srv-c ansage confirm --json | jq -e '.confirmed == true' >/dev/null
+    sleep 5
+    on srv-c ansage reload --status --json | jq -e '.outcome == "confirmed" and .remaining_seconds == null' >/dev/null
+    prefix_present "$v4" && prefix_present "$v6" || fail "confirmed routes disappeared"
+    if on srv-c ansage rollback; then fail "rollback after confirmation accepted"; fi
+    srv_c_conf o15
+    on srv-c ansage reload
+    wait_until 5 prefix_absent "$v4"
+}
+
+scenario O16 default - "rollback preserves health withdrawals, lease deadlines and newer runtime changes"
+scn_O16() {
+    local v4=198.18.0.0/24 v6=2001:db8:2::/48
+    local candidate='"198.51.100.0/24", "198.18.0.0/24"'
+    trap 'srv_c_use ansage.toml' EXIT
+    srv_c_conf o16
+    srv_c_use gen-o16.toml
+    wait_until 15 prefix_present "$v6"
+    on srv-c ansage withdraw "$v6"
+    wait_until 5 prefix_absent "$v6"
+    on srv-c ansage announce "$v4" --ttl 60s
+    wait_until 5 prefix_present "$v4"
+
+    # The candidate drops an unhealthy prefix and makes the leased one static.
+    srv_c_conf o16 announce="$candidate"
+    on srv-c ansage reload --confirm-within 4s
+    sleep 5
+    on srv-c ansage reload --status --json | jq -e '.outcome == "timed_out_rolled_back"' >/dev/null
+    prefix_absent "$v6" || fail "timeout reannounced an unhealthy prefix"
+    prefix_present "$v4" || fail "timeout lost a live lease"
+    ansage_show srv-c summary | jq -e --arg p "$v4" '
+        .leases[0].prefix == $p and (.leases[0].remaining_seconds | . > 0 and . < 60)' >/dev/null
+
+    # A health check during the trial wins, including a withdrawal that
+    # already looks like a no-op in the candidate.
+    on srv-c ansage announce "$v6"
+    wait_until 5 prefix_present "$v6"
+    on srv-c ansage reload --confirm-within 30s
+    wait_until 5 prefix_absent "$v6"
+    on srv-c ansage withdraw "$v6"
+    on srv-c ansage announce "$v4" --ttl 120s
+    on srv-c ansage rollback
+    prefix_absent "$v6" || fail "manual rollback ignored a newer withdrawal"
+    prefix_present "$v4" || fail "manual rollback ignored a renewed lease"
+    ansage_show srv-c summary | jq -e --arg p "$v4" '
+        .leases[0].prefix == $p and .leases[0].remaining_seconds > 60' >/dev/null
 }

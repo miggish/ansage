@@ -34,6 +34,11 @@ curl -s 'localhost:9179/api/rib?prefix=198.51.100.0/24' | jq
 curl -s 'localhost:9179/api/rib?family=ipv6&limit=10' | jq
 ```
 
+While announcement leases are active, the summary includes a `leases` array
+in announcement order. Each entry has a `prefix` and `remaining_seconds`
+rounded up to the next whole second. The field is omitted when no leases
+are active. Older daemons also omit it.
+
 ```json title="/api/summary"
 {
   "version": "0.5.0",

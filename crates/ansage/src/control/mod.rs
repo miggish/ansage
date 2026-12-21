@@ -71,14 +71,22 @@ pub struct Context {
     pub config_path: Option<std::path::PathBuf>,
 }
 
-/// A reload request: the reply is the report or why nothing changed.
+pub enum ReloadAction {
+    Status(Option<Box<crate::config::Config>>),
+    Preview,
+    Apply,
+    Timed(std::num::NonZeroU32),
+    Confirm,
+    Rollback,
+}
+
 pub struct ReloadRequest {
-    pub preview: bool,
+    pub action: ReloadAction,
     pub reply: oneshot::Sender<Result<serde_json::Value, String>>,
 }
 
 /// A restart request, acknowledged before the sessions are ended.
-pub type RestartRequest = oneshot::Sender<()>;
+pub type RestartRequest = oneshot::Sender<Result<(), String>>;
 
 impl Context {
     /// The current neighbors (a snapshot).

@@ -39,6 +39,13 @@ use tokio::sync::{mpsc, oneshot};
 use super::table::SourceId;
 use crate::fib::Gateway;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrefixReload {
+    Apply,
+    Trial,
+    Rollback,
+}
+
 /// From a peer task to the RIB; in order per peer.
 // Update is the common case; boxing it would cost an allocation per UPDATE
 // to save about 200 KB in a 1024-slot channel.
@@ -78,9 +85,18 @@ pub enum RibMsg {
     Own {
         /// true: announce, false: withdraw.
         announce: bool,
+        ttl: Option<Duration>,
         prefixes: Vec<Prefix>,
         reply: oneshot::Sender<OwnChange>,
     },
+    /// Apply both halves of a config change in one RIB turn.
+    ReloadOwn {
+        mode: PrefixReload,
+        announce: Vec<Prefix>,
+        withdraw: Vec<Prefix>,
+        reply: oneshot::Sender<(Vec<Prefix>, Vec<Prefix>)>,
+    },
+    ConfirmOwn,
     /// Start (true) or end a drain (RFC 8326): our own routes go out with
     /// GRACEFUL_SHUTDOWN, LOCAL_PREF 0 on iBGP and `drain_prepend` extra
     /// prepends on eBGP, so neighbors move traffic elsewhere first.
@@ -279,6 +295,7 @@ pub struct RibSummary {
     pub stats: Stats,
     /// Our own prefixes.
     pub own: Vec<Prefix>,
+    pub leases: Vec<(Prefix, Instant)>,
     /// Peers with a session, by ID.
     pub peers: Vec<PeerRibStatus>,
     /// Since when we are drained (RFC 8326), if we are.

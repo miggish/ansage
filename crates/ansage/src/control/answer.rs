@@ -9,7 +9,7 @@ use ansage_bgp::wire::Prefix;
 use tokio::sync::oneshot;
 
 use super::{
-    Context, DEFAULT_LIMIT, MAX_LIMIT, QUERY_TIMEOUT, RELOAD_TIMEOUT, json,
+    Context, DEFAULT_LIMIT, MAX_LIMIT, QUERY_TIMEOUT, RELOAD_TIMEOUT, ReloadAction, json,
     proto::{Family, PeerAction, PeerBrief, PeerDetail, Request, RibReply, RouteJson, TraceJson},
 };
 use crate::{
@@ -30,7 +30,20 @@ pub(crate) async fn answer(ctx: &Context, request: Request) -> Result<serde_json
                     PeerBrief::new(&h.neighbor, &status, peer_rib(&rib, h.neighbor.id))
                 })
                 .collect();
+            let now = std::time::Instant::now();
+            let leases = rib
+                .leases
+                .iter()
+                .map(|(prefix, deadline)| {
+                    let left = deadline.saturating_duration_since(now);
+                    super::proto::AnnouncementLease {
+                        prefix: prefix.to_string(),
+                        remaining_seconds: left.as_secs() + u64::from(left.subsec_nanos() != 0),
+                    }
+                })
+                .collect();
             json(super::proto::Summary {
+                leases,
                 version: env!("CARGO_PKG_VERSION"),
                 asn: ctx.asn,
                 router_id: ctx.router_id,
@@ -80,8 +93,23 @@ pub(crate) async fn answer(ctx: &Context, request: Request) -> Result<serde_json
             json(TraceJson::new(&trace, name))
         }
         Request::Fib => json(ask_fib(ctx, FibQuery::Status).await?),
-        Request::Reload => reload(ctx, false).await,
-        Request::ReloadPreview => reload(ctx, true).await,
+        Request::Reload => reload(ctx, ReloadAction::Apply).await,
+        Request::ReloadStatus => {
+            // Keep file I/O out of the daemon loop that owns the rollback
+            // timer. Never include parser diagnostics (which can quote secrets)
+            // in status.
+            let path = ctx.config_path.clone();
+            let disk = tokio::task::spawn_blocking(move || {
+                crate::config::Config::load(&path?).ok().map(Box::new)
+            })
+            .await
+            .map_err(|_| "config reader stopped")?;
+            reload(ctx, ReloadAction::Status(disk)).await
+        }
+        Request::ReloadPreview => reload(ctx, ReloadAction::Preview).await,
+        Request::ReloadConfirmed { seconds } => reload(ctx, ReloadAction::Timed(seconds)).await,
+        Request::Confirm => reload(ctx, ReloadAction::Confirm).await,
+        Request::Rollback => reload(ctx, ReloadAction::Rollback).await,
         Request::Doctor => super::diagnostics::doctor(ctx, &peers).await,
         Request::Restart { force, dry_run } => restart(ctx, force, dry_run).await,
         Request::Crash => {
@@ -92,8 +120,15 @@ pub(crate) async fn answer(ctx: &Context, request: Request) -> Result<serde_json
         }
         Request::Drain => drain(ctx, true).await,
         Request::Undrain => drain(ctx, false).await,
-        Request::Announce { prefixes } => own(ctx, true, &prefixes).await,
-        Request::Withdraw { prefixes } => own(ctx, false, &prefixes).await,
+        Request::Announce { prefixes } => own(ctx, true, &prefixes, None).await,
+        Request::AnnounceLease {
+            prefixes,
+            ttl_seconds,
+        } => {
+            let ttl = std::time::Duration::from_secs(ttl_seconds.get().into());
+            own(ctx, true, &prefixes, Some(ttl)).await
+        }
+        Request::Withdraw { prefixes } => own(ctx, false, &prefixes, None).await,
         Request::Peer {
             peer,
             action,
@@ -215,11 +250,14 @@ fn parse_prefixes(prefixes: &[String]) -> Result<Vec<Prefix>, String> {
         .collect()
 }
 
-pub(super) async fn reload(ctx: &Context, preview: bool) -> Result<serde_json::Value, String> {
+pub(super) async fn reload(
+    ctx: &Context,
+    action: ReloadAction,
+) -> Result<serde_json::Value, String> {
     let reload = ctx.reload.as_ref().ok_or("reload is not available")?;
     let (tx, rx) = oneshot::channel();
     reload
-        .send(super::ReloadRequest { preview, reply: tx })
+        .send(super::ReloadRequest { action, reply: tx })
         .await
         .map_err(|_| "ansage is shutting down".to_string())?;
     tokio::time::timeout(RELOAD_TIMEOUT, rx)
@@ -310,7 +348,7 @@ pub(super) async fn restart(
         .await
         .map_err(|_| "ansage is shutting down".to_string())?;
     rx.await
-        .map_err(|_| "ansage is already shutting down".to_string())?;
+        .map_err(|_| "ansage is already shutting down".to_string())??;
     Ok(report)
 }
 
@@ -318,9 +356,11 @@ pub(super) async fn own(
     ctx: &Context,
     announce: bool,
     prefixes: &[String],
+    ttl: Option<std::time::Duration>,
 ) -> Result<serde_json::Value, String> {
     let prefixes = parse_prefixes(prefixes)?;
     let change = ask_rib(ctx, |reply| RibMsg::Own {
+        ttl,
         announce,
         prefixes,
         reply,

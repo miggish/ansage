@@ -30,8 +30,8 @@ mod trace;
 
 pub use export::encode_batch;
 pub use msg::{
-    ExportBatch, PeerMsg, PeerRibStatus, PeerSettings, PeerUp, Query, RibConfig, RibMsg,
-    RibSummary, RouteInfo, RoutePage, Stats,
+    ExportBatch, PeerMsg, PeerRibStatus, PeerSettings, PeerUp, PrefixReload, Query, RibConfig,
+    RibMsg, RibSummary, RouteInfo, RoutePage, Stats,
 };
 pub use table::{LOCAL, SourceId};
 pub use trace::{TestQuery, TestRoute, Trace};
@@ -143,6 +143,8 @@ pub struct Rib {
     /// Since when our own routes carry GRACEFUL_SHUTDOWN; runtime state
     /// only (a restart starts undrained, a reload keeps it).
     drained: Option<Instant>,
+    leases: HashMap<Prefix, Instant>,
+    prior_own: HashMap<Prefix, own::Prior>,
     fib: Option<FibOut>,
     /// Next hops the kernel cannot reach, as the FIB task reported them.
     unreachable: HashSet<Gateway>,
@@ -166,6 +168,8 @@ impl Rib {
             peers: HashMap::new(),
             stale: HashMap::new(),
             drained: None,
+            leases: HashMap::new(),
+            prior_own: HashMap::new(),
             fib: None,
             unreachable: HashSet::new(),
             protected: HashSet::new(),
@@ -245,13 +249,28 @@ impl Rib {
             }
             RibMsg::MaxPrefixRestart(restart) => self.config.max_prefix_restart = restart,
             RibMsg::Own {
+                ttl,
                 announce,
                 prefixes,
                 reply,
             } => {
-                let change = self.own(announce, prefixes);
+                let change = self.own(
+                    announce,
+                    prefixes,
+                    ttl.map(|duration| Instant::now() + duration),
+                );
                 let _ = reply.send(change);
             }
+            RibMsg::ReloadOwn {
+                mode,
+                announce,
+                withdraw,
+                reply,
+            } => {
+                let changes = self.reload_own(mode, announce, withdraw, Instant::now());
+                let _ = reply.send(changes);
+            }
+            RibMsg::ConfirmOwn => self.prior_own.clear(),
             RibMsg::Drain { drained, reply } => {
                 let change = self.drain(drained, Instant::now());
                 let _ = reply.send(change);

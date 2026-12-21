@@ -18,7 +18,7 @@ const legacy = new Set([
     "SessionStatus.extended_next_hop", "SessionStatus.peer_graceful_restart",
     "SessionStatus.peer_role", "RouteJson.only_to_customer",
 ]);
-const queue = new Set(["Summary", "PeerDetail", "RibReply", "Plan", "DoctorReport"]);
+const queue = new Set(["Summary", "PeerDetail", "RibReply", "Plan", "DoctorReport", "ReloadStatus"]);
 function type(rust, omitNull = false) {
     if (rust.startsWith("Option<")) return type(rust.slice(7, -1)) + (omitNull ? "" : " | null");
     if (rust.startsWith("Vec<")) return `Array<${type(rust.slice(4, -1))}>`;

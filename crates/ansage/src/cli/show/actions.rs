@@ -92,7 +92,7 @@ pub fn reload(v: &Value, preview: bool) -> String {
             format!("Reload preview (no changes applied)\n{out}")
         };
     }
-    if out.is_empty() {
+    if out.is_empty() && v["rolled_back"] != true {
         out.push_str("Config reloaded, nothing changed\n");
     }
     out
@@ -135,6 +135,50 @@ pub fn doctor(v: &Value) -> String {
     }
     for issue in list(&v["issues"]) {
         let _ = writeln!(out, "- {}", text(issue));
+    }
+    out
+}
+
+pub fn reload_status(v: &Value) -> String {
+    let outcome = text(&v["outcome"]).replace('_', " ");
+    let mut out = format!("Reload: {outcome}\n");
+    if let Some(seconds) = v["remaining_seconds"].as_u64() {
+        let _ = writeln!(
+            out,
+            "{seconds}s remaining. Run ansage confirm or ansage rollback."
+        );
+    }
+    if let Some(err) = v["error"].as_str() {
+        let _ = writeln!(out, "Error: {err}");
+    }
+    let disk = match v["disk"].as_str() {
+        Some("in_sync") => "no changes planned",
+        Some("different") => "differs from running config (ansage reload --dry-run to inspect)",
+        Some("restart_required") => "changes require a restart",
+        Some("invalid") => "invalid or unreadable",
+        _ => "unknown",
+    };
+    let _ = writeln!(out, "Config file: {disk}");
+    let _ = writeln!(
+        out,
+        "Running config: AS {}, router ID {}",
+        text(&v["asn"]),
+        text(&v["router_id"])
+    );
+    for (name, key) in [
+        ("Neighbors", "neighbors"),
+        ("Configured prefixes", "configured_prefixes"),
+    ] {
+        let items: Vec<_> = list(&v[key]).iter().map(text).collect();
+        let _ = writeln!(
+            out,
+            "{name}: {}",
+            if items.is_empty() {
+                "none".into()
+            } else {
+                items.join(", ")
+            }
+        );
     }
     out
 }

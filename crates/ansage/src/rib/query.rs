@@ -234,6 +234,12 @@ impl Rib {
         RibSummary {
             stats: self.stats(),
             own: self.config.announce.clone(),
+            leases: self
+                .config
+                .announce
+                .iter()
+                .filter_map(|prefix| self.leases.get(prefix).map(|&deadline| (*prefix, deadline)))
+                .collect(),
             peers,
             drained: self.drained,
         }

@@ -204,13 +204,25 @@ impl Rib {
         gone.len()
     }
 
-    /// When the next stale routes run out.
+    /// Earliest stale route or local announcement expiry.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.stale.values().map(|s| s.deadline).min()
+        self.stale
+            .values()
+            .map(|s| s.deadline)
+            .chain(self.leases.values().copied())
+            .min()
     }
 
-    /// Removes stale routes whose time is up.
+    /// Removes expired leases and stale routes.
     pub fn expire(&mut self, now: Instant) {
+        let expired: Vec<_> = self
+            .leases
+            .iter()
+            .filter_map(|(&prefix, &at)| (at <= now).then_some(prefix))
+            .collect();
+        if !expired.is_empty() {
+            self.own(false, expired, None);
+        }
         let due: Vec<SourceId> = self
             .stale
             .iter()

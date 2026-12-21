@@ -699,6 +699,7 @@ fn slow_peer_coalesces_changes_while_another_peer_keeps_up() {
 fn own(rib: &mut Rib, announce: bool, prefixes: &[&str]) -> (OwnChange, Vec<(SourceId, PeerMsg)>) {
     let (reply, mut rx) = oneshot::channel();
     let msg = RibMsg::Own {
+        ttl: None,
         announce,
         prefixes: prefixes.iter().map(|s| p(s)).collect(),
         reply,
@@ -2138,4 +2139,108 @@ fn adj_rib_out_shows_what_was_sent() {
         reply,
     });
     assert_eq!(page.total, 1, "the provider only gets our own prefix");
+}
+
+#[test]
+fn leases_renew_and_expire_per_prefix() {
+    let mut rib = rib(None);
+    let (msg, _rx) = up(1, 64501);
+    run(&mut rib, vec![msg]);
+    let v4 = "198.51.100.0/24";
+    let v6 = "2001:db8:2::/48";
+    let first = Instant::now() + Duration::from_secs(30);
+    let second = first + Duration::from_secs(10);
+    let ready = |rib: &mut Rib| exports(run(rib, vec![RibMsg::Ready { peer: 1 }]), 1);
+    rib.own(true, vec![p(v4), p(v6)], Some(first));
+    let initial = ready(&mut rib);
+    assert!(sent(&initial, v4).is_some() && sent(&initial, v6).is_some());
+    let renewed = rib.own(true, vec![p(v6)], Some(second));
+    assert_eq!(renewed.unchanged, [p(v6)]);
+    assert_eq!(rib.next_deadline(), Some(first));
+    rib.expire(first);
+    let batches = ready(&mut rib);
+    assert!(withdrawn(&batches, v4));
+    assert!(!withdrawn(&batches, v6));
+    assert!(sent(&batches, v6).is_none());
+    assert_eq!(rib.next_deadline(), Some(second));
+    rib.expire(second);
+    assert!(withdrawn(&ready(&mut rib), v6));
+    assert_eq!(rib.next_deadline(), None);
+    assert_eq!(
+        rib.config.announce,
+        [p("192.0.2.0/24"), p("2001:db8:1::/48")]
+    );
+}
+
+#[test]
+fn explicit_own_changes_cancel_leases() {
+    let mut rib = rib(None);
+    let at = Instant::now() + Duration::from_secs(30);
+    let prefixes = rib.config.announce.clone();
+    rib.own(true, prefixes.clone(), Some(at));
+    own(&mut rib, true, &["192.0.2.0/24"]);
+    own(&mut rib, false, &["2001:db8:1::/48"]);
+    assert_eq!(rib.next_deadline(), None);
+    rib.expire(at);
+    assert_eq!(rib.config.announce, [prefixes[0]]);
+}
+
+#[test]
+fn rollback_preserves_withdrawals_and_never_extends_a_lease() {
+    let v4 = p("192.0.2.0/24");
+    let v6 = p("2001:db8:1::/48");
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(30);
+    for elapsed in [10, 30, 40] {
+        let mut rib = rib(None);
+        rib.own(false, vec![v4], None);
+        rib.own(true, vec![v6], Some(deadline));
+        rib.reload_own(PrefixReload::Trial, vec![], vec![v4, v6], now);
+        assert!(rib.config.announce.is_empty());
+        let (up, down) = rib.reload_own(
+            PrefixReload::Rollback,
+            vec![v4, v6],
+            vec![],
+            now + Duration::from_secs(elapsed),
+        );
+        assert!(down.is_empty());
+        assert_eq!(up, rib.config.announce);
+        assert!(!up.contains(&v4));
+        assert_eq!(up.contains(&v6), elapsed < 30);
+        assert_eq!(rib.next_deadline(), (elapsed < 30).then_some(deadline));
+        assert!(rib.prior_own.is_empty());
+    }
+}
+
+#[test]
+fn rollback_defers_to_newer_commands_and_expiry() {
+    let mut rib = rib(None);
+    let now = Instant::now();
+    let v4 = p("192.0.2.0/24");
+    let v6 = p("2001:db8:1::/48");
+    let extra = p("198.51.100.0/24");
+    rib.reload_own(PrefixReload::Trial, vec![extra], vec![v4, v6], now);
+    // A health checker repeats a withdrawal, a short lease expires,
+    // and an operator claims the temporary route with a plain announce.
+    rib.own(false, vec![v4], None);
+    let at = now + Duration::from_secs(5);
+    rib.own(true, vec![v6], Some(at));
+    rib.expire(at);
+    rib.own(true, vec![extra], None);
+    let result = rib.reload_own(PrefixReload::Rollback, vec![v4, v6], vec![extra], at);
+    assert_eq!(result, (vec![], vec![]));
+    assert_eq!(rib.config.announce, [extra]);
+    assert!(rib.prior_own.is_empty());
+}
+
+#[test]
+fn confirming_a_trial_discards_saved_prefix_state() {
+    let mut rib = rib(None);
+    let v4 = p("192.0.2.0/24");
+    let now = Instant::now();
+    rib.reload_own(PrefixReload::Trial, vec![], vec![v4], now);
+    assert!(rib.prior_own.contains_key(&v4));
+    run(&mut rib, vec![RibMsg::ConfirmOwn]);
+    assert!(rib.prior_own.is_empty());
+    assert!(!rib.config.announce.contains(&v4));
 }

@@ -12,7 +12,7 @@ ansage withdraw 192.0.2.0/24    # the service failed
 ansage announce 192.0.2.0/24    # it is back
 ```
 
-A runtime withdraw or announce lasts until ansage restarts. A [reload](/docs/guides/reload)
+Without a lease, a runtime withdraw or announce lasts until ansage restarts. A [reload](/docs/guides/reload)
 keeps it: own prefixes follow the difference between the old and the new file, so a prefix
 withdrawn at runtime stays withdrawn.
 
@@ -20,6 +20,30 @@ withdrawn at runtime stays withdrawn.
 A withdraw takes the prefix away at once. To move traffic away while the service still
 answers (maintenance), [drain](/docs/guides/drain) instead.
 </Callout>
+
+## Withdraw if the checker stops
+
+Leave the prefix out of the config's `announce` list so it starts withdrawn.
+After the service passes your health checks, run this every 10 seconds while
+it stays healthy:
+
+```sh
+ansage announce 192.0.2.0/24 --ttl 30s
+```
+
+Each successful renewal sets a fresh 30-second deadline without sending
+another BGP update for an unchanged route. If the checker stops, ansage
+withdraws the local route when the deadline passes. On a known failure,
+use `ansage withdraw` immediately. Check the command's exit status: older
+daemons reject lease requests.
+
+A prefix has one deadline shared by all callers. A plain `ansage announce`
+clears it, even for an already announced prefix. An unchanged config reload
+keeps the deadline. Adding or removing that prefix in the config overrides
+the lease on reload. A [timed rollback](/docs/guides/reload#health-checks-during-a-timed-reload)
+respects newer health checks and the original expiry time of a saved lease.
+Restarting discards leases and restores the config,
+including any statically announced prefixes.
 
 ## A complete health check
 

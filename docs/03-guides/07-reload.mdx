@@ -40,3 +40,55 @@ that changes them is refused as a whole, like an invalid file.
 </Callout>
 
 The installer applies a new config the same way: checked with the new binary, then reloaded.
+
+## Roll back if you lose access
+
+Save a copy of the known-good file before editing. For changes that could
+interrupt management traffic, apply the edited file with a confirmation timer:
+
+```sh
+ansage reload --dry-run
+ansage reload --confirm-within 120s
+ansage reload --status
+ansage show summary
+```
+
+Check the routes from another host and verify you can still reach the router.
+Run `ansage confirm` to keep the running configuration, or `ansage rollback`
+to restore the previous one immediately. If you do neither, the daemon
+starts rollback when the timer expires, even if the client disconnected.
+The timer starts after application succeeds. Sessions may take longer to
+reconnect. If application partly fails, ansage attempts recovery immediately
+and reports the outcome.
+
+<Callout type="warn" title="Rollback changes the running daemon only">
+The daemon never edits the file. After rollback, restore or correct the file
+before the next reload or restart. The timer and saved configuration live
+in memory. A crash or service restart discards both and starts from disk.
+</Callout>
+
+Only one timed reload can be pending. Previews remain available. Ansage
+refuses another reload, SIGHUP or a control-socket restart while it waits.
+Any authorized control client can confirm or roll back the pending change.
+Confirmation keeps the applied configuration even if the file changed again.
+
+## Health checks during a timed reload
+
+Applying a file can still override a lease or manual withdrawal when the
+file adds or removes that prefix. For each such prefix, ansage saves the
+runtime state just before applying the change. On rollback:
+
+- A previously withdrawn prefix stays withdrawn.
+- A saved lease returns with its original deadline. An expired lease stays
+  withdrawn.
+- A newer runtime command takes precedence, even a repeated withdrawal
+  or a renewal that leaves the advertised route unchanged.
+
+For example, if a health checker withdraws a configured prefix and a timed
+reload removes it from the file, rolling back restores the configuration
+without announcing the unhealthy service. Confirming discards the saved
+state. Use `ansage show summary` to check the current announcements.
+
+Rollback restores the previous filters and lets BGP reconverge. It does
+not snapshot learned routes or peer sessions. Check daemon logs for
+automatic rollback failures and verify the resulting sessions and routes.

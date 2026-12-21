@@ -27,6 +27,14 @@ pub fn summary(v: &Value) -> String {
         text(&rib["attr_sets"]),
     );
     let _ = writeln!(out, "Announcing: {}", announce(list(&v["announce"])));
+    for lease in list(&v["leases"]) {
+        let _ = writeln!(
+            out,
+            "Lease: {} ({}s remaining)",
+            text(&lease["prefix"]),
+            text(&lease["remaining_seconds"])
+        );
+    }
     if !v["drained"].is_null() {
         let _ = writeln!(
             out,

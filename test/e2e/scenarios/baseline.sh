@@ -73,7 +73,7 @@ $(grep '^192.0.2.0/24' <<<"$rib")"
 frr_path() {
     local afi=ipv4
     case $2 in *:*) afi=ipv6 ;; esac
-    frr "$1" "show bgp $afi unicast $2 json" | jq -c --arg p "$3" '[.paths[] | select(.peer.peerId == $p)][0]'
+    frr "$1" "show bgp $afi unicast $2 json" | jq -c --arg p "$3" '[.paths[]? | select(.peer.peerId == $p)][0]'
 }
 
 # FRR: ORIGIN IGP, AS_PATH exactly ASN, nothing else (no MED, LOCAL_PREF,

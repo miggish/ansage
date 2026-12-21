@@ -188,6 +188,7 @@ async fn summary_peers_and_rib() {
     let ok = &summary["ok"];
     assert_eq!(ok["asn"], 64500);
     assert_eq!(ok["router_id"], "203.0.113.1");
+    assert!(ok.get("leases").is_none());
     assert_eq!(ok["announce"], serde_json::json!(["192.0.2.0/24"]));
     assert_eq!(ok["rib"]["prefixes_ipv4"], 1);
     assert_eq!(ok["peers"][0]["address"], "10.0.0.1:179");
@@ -605,11 +606,34 @@ async fn preview_and_apply_send_distinct_daemon_requests() {
     let (mut ctx, _rib, _reporters) = context();
     let (tx, mut rx) = mpsc::channel(1);
     Arc::get_mut(&mut ctx).unwrap().reload = Some(tx);
-    for (cmd, preview) in [("reload_preview", true), ("reload", false)] {
-        let envelope: Envelope = serde_json::from_value(serde_json::json!({"cmd":cmd})).unwrap();
+    for (cmd, action) in [
+        ("reload_status", ReloadAction::Status(None)),
+        ("reload_preview", ReloadAction::Preview),
+        ("reload", ReloadAction::Apply),
+        ("confirm", ReloadAction::Confirm),
+        ("rollback", ReloadAction::Rollback),
+        (
+            "reload_confirmed",
+            ReloadAction::Timed(30u32.try_into().unwrap()),
+        ),
+    ] {
+        let mut input = serde_json::json!({"cmd":cmd});
+        if cmd == "reload_confirmed" {
+            assert!(serde_json::from_value::<Envelope>(input.clone()).is_err());
+            input["seconds"] = serde_json::json!(0);
+            assert!(serde_json::from_value::<Envelope>(input.clone()).is_err());
+            input["seconds"] = serde_json::json!(30);
+        }
+        let envelope: Envelope = serde_json::from_value(input).unwrap();
         let daemon = async {
             let request = rx.recv().await.unwrap();
-            assert_eq!(request.preview, preview);
+            assert_eq!(
+                std::mem::discriminant(&request.action),
+                std::mem::discriminant(&action)
+            );
+            if let ReloadAction::Timed(seconds) = request.action {
+                assert_eq!(seconds.get(), 30);
+            }
             request
                 .reply
                 .send(Ok(serde_json::json!({"added":[]})))
@@ -618,4 +642,35 @@ async fn preview_and_apply_send_distinct_daemon_requests() {
         let (reply, ()) = tokio::join!(answer(&ctx, envelope.request), daemon);
         assert_eq!(reply.unwrap(), serde_json::json!({"added":[]}));
     }
+}
+
+#[tokio::test]
+async fn lease_requires_positive_seconds_and_expires() {
+    let server = start("lease").await;
+    let mut client = Client::connect(&server.path).await;
+    let invalid = client
+        .send(r#"{"cmd":"announce_lease","prefixes":["198.51.100.0/24"],"ttl_seconds":0}"#)
+        .await;
+    assert!(invalid["error"].is_string());
+    let reply = client
+        .send(r#"{"cmd":"announce_lease","prefixes":["198.51.100.0/24"],"ttl_seconds":1}"#)
+        .await;
+    assert_eq!(
+        reply["ok"]["changed"],
+        serde_json::json!(["198.51.100.0/24"])
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let summary = client.send(r#"{"cmd":"summary"}"#).await;
+            if summary["ok"]["announce"] == serde_json::json!(["192.0.2.0/24"]) {
+                assert!(summary["ok"].get("leases").is_none());
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    drop(client);
+    server.stop().await;
 }

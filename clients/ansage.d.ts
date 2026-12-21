@@ -8,6 +8,7 @@ export interface Summary {
     now: number;
     rib: Stats;
     announce: Array<string>;
+    leases?: Array<AnnouncementLease>;
     drained?: number | null;
     peers: Array<PeerBrief>;
 }
@@ -47,10 +48,26 @@ export interface DoctorReport {
     kernel: KernelReport | null;
 }
 
+export interface ReloadStatus {
+    outcome: string;
+    remaining_seconds: number | null;
+    error: string | null;
+    disk: string;
+    asn: number;
+    router_id: string;
+    neighbors: Array<string>;
+    configured_prefixes: Array<string>;
+}
+
 export interface Stats {
     prefixes_ipv4: number;
     prefixes_ipv6: number;
     attr_sets: number;
+}
+
+export interface AnnouncementLease {
+    prefix: string;
+    remaining_seconds: number;
 }
 
 export interface PeerBrief {

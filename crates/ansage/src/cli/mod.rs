@@ -23,8 +23,11 @@ pub enum Command {
         #[command(subcommand)]
         what: Show,
     },
-    /// Announce own prefixes at runtime (until restart or reload).
+    /// Announce own prefixes until restart or lease expiry.
     Announce {
+        /// Withdraw after this many seconds unless renewed (e.g. 30s).
+        #[arg(long, value_parser = parse_seconds)]
+        ttl: Option<std::num::NonZeroU32>,
         #[arg(required = true)]
         prefixes: Vec<String>,
     },
@@ -51,7 +54,18 @@ pub enum Command {
         /// Preview the plan without changing the running configuration.
         #[arg(long)]
         dry_run: bool,
+        /// Roll back in memory unless confirmed within this many seconds. Does
+        /// not edit the file.
+        #[arg(long, conflicts_with = "dry_run", value_parser = parse_seconds)]
+        confirm_within: Option<std::num::NonZeroU32>,
+        /// Show confirmation time, last outcome and configuration on disk.
+        #[arg(long, conflicts_with_all = ["dry_run", "confirm_within"])]
+        status: bool,
     },
+    /// Keep a pending timed reload.
+    Confirm,
+    /// Restore the running config from before a pending timed reload.
+    Rollback,
     /// Check peer sessions, initial synchronization and kernel route status.
     Doctor,
     /// Restart ansage (e.g. after installing a new binary) while
@@ -148,16 +162,61 @@ pub enum FamilyArg {
     Ipv6,
 }
 
+fn parse_seconds(value: &str) -> Result<std::num::NonZeroU32, String> {
+    value
+        .strip_suffix('s')
+        .unwrap_or(value)
+        .parse()
+        .map_err(|_| "expected positive whole seconds, e.g. 30s".into())
+}
+
 /// Commands that talk to a running ansage: one request, one reply.
 pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
     match command {
         Command::Show { what } => show::run(socket, json, what),
-        Command::Announce { prefixes } => call(socket, json, Request::Announce { prefixes }, |v| {
-            show::own(v, true)
-        }),
+        Command::Announce { prefixes, ttl } => {
+            let request = match ttl {
+                Some(ttl_seconds) => Request::AnnounceLease {
+                    prefixes,
+                    ttl_seconds,
+                },
+                None => Request::Announce { prefixes },
+            };
+            call(socket, json, request, |v| {
+                let mut output = show::own(v, true);
+                if let Some(seconds) = ttl {
+                    output.push_str(&format!("Lease set for {seconds}s\n"));
+                }
+                output
+            })
+        }
         Command::Drain { wait } => drain(socket, json, wait),
         Command::Undrain => call(socket, json, Request::Undrain, |v| show::drain(v, false)),
-        Command::Reload { dry_run } => {
+        Command::Confirm => call(socket, json, Request::Confirm, |_| {
+            "Reload confirmed\n".into()
+        }),
+        Command::Rollback => call(socket, json, Request::Rollback, |v| {
+            format!(
+                "{}Running config restored. Update the file before reloading or restarting.\n",
+                show::reload(v, false)
+            )
+        }),
+        Command::Reload {
+            dry_run,
+            confirm_within,
+            status,
+        } => {
+            if status {
+                return call(socket, json, Request::ReloadStatus, show::reload_status);
+            }
+            if let Some(seconds) = confirm_within {
+                return call(socket, json, Request::ReloadConfirmed { seconds }, |v| {
+                    format!(
+                        "{}Run ansage confirm within {seconds}s or the running config will roll back. The file stays unchanged.\n",
+                        show::reload(v, false)
+                    )
+                });
+            }
             let request = if dry_run {
                 Request::ReloadPreview
             } else {
@@ -256,4 +315,13 @@ fn drain(socket: &Path, json: bool, wait: Option<u64>) -> ExitCode {
         std::thread::sleep(left);
     }
     ExitCode::SUCCESS
+}
+
+#[test]
+fn ttl_accepts_only_positive_whole_seconds() {
+    assert_eq!(parse_seconds("30s").unwrap().get(), 30);
+    assert_eq!(parse_seconds("30").unwrap().get(), 30);
+    for invalid in ["0s", "-1", "1.5s", "30ms", "4294967296"] {
+        assert!(parse_seconds(invalid).is_err());
+    }
 }

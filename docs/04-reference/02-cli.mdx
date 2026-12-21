@@ -42,6 +42,10 @@ Exits 1 with the reason if the file is invalid. It also reads `password_file`s.
 
 ### `ansage show summary`
 
+Active leases appear below the announced prefixes, for example
+`Lease: 192.0.2.0/24 (27s remaining)`. The JSON view includes the same
+lease information as the HTTP summary.
+
 ```txt
 ansage 0.5.0, AS 64500, router ID 203.0.113.1, up 4.0s
 RIB: 2 IPv4 and 2 IPv6 prefixes, 3 attribute sets
@@ -96,7 +100,12 @@ interface it resolves through. See [Kernel routes](/docs/guides/kernel-routes).
 
 ## Own prefixes
 
-### `ansage announce PREFIX...`, `ansage withdraw PREFIX...`
+### `ansage announce PREFIX... [--ttl SECONDS]`, `ansage withdraw PREFIX...`
+
+Use `--ttl 30s` or `--ttl 30` to set or renew a [lease](/docs/guides/health-checks#withdraw-if-the-checker-stops)
+for every supplied prefix. The duration must be a positive whole number of
+seconds. Omitting the option cancels any previous deadline. The changed and
+unchanged lists describe route changes, so a renewal can report "Already announced".
 
 ```txt
 $ ansage withdraw 192.0.2.0/24
@@ -107,7 +116,7 @@ Announced: 192.0.2.0/24
 Own prefixes now: 2001:db8:1::/48, 192.0.2.0/24
 ```
 
-Both are idempotent (`Already announced`, `Not announced`) and last until a restart; a reload
+Without a lease, runtime changes last until restart. A reload with unchanged prefixes
 keeps them. Prefixes are parsed strictly: `10.0.0.1/8` is refused (`host bits set, did you mean
 10.0.0.0/8?`). See [Health checks](/docs/guides/health-checks).
 
@@ -180,7 +189,7 @@ The report includes `healthy`, `issues`, `peers`, `disabled`, `rib` and
 the report lists issues and 1 means the request failed. The check cannot
 confirm remote reachability or detect external edits to the kernel table.
 
-### `ansage reload [--dry-run] [--json]`
+### `ansage reload [--dry-run | --confirm-within SECONDS] [--json]`
 
 With `--dry-run`, validate and display the plan without applying it.
 The JSON plan lists `added`, `removed`, `updated` and `restarted` neighbors,
@@ -197,6 +206,39 @@ Config reloaded, nothing changed
 
 Neighbors whose `import`, `export`, `default_route` or filters changed are listed under
 "Neighbors updated without reconnecting". See [Reload the config](/docs/guides/reload).
+
+With `--confirm-within 120s`, the daemon starts a confirmation timer after
+applying the changes. Use positive whole seconds. An empty plan is refused.
+The JSON plan includes `confirm_within_seconds`.
+
+### `ansage reload --status [--json]`
+
+Inspect the running configuration and the most recent reload outcome without
+applying the file. While a reload awaits confirmation, `remaining_seconds`
+counts down in whole seconds rounded up. Otherwise it is null.
+
+The report lists the configured ASN, router ID, neighbor addresses and
+prefixes. Use `ansage show summary` for current sessions and announcements,
+including runtime overrides. A failed operation can leave configuration
+partly applied. Check the `error` field and verify the actual routes.
+
+| `disk` | What the reload planner found |
+| --- | --- |
+| `in_sync` | No changes to apply. Comments and formatting can differ. |
+| `different` | Run `ansage reload --dry-run` to see the changes. |
+| `restart_required` | At least one setting requires a restart. |
+| `invalid` | The file or a referenced secret could not be read or validated. |
+
+The daemon keeps the outcome in memory. Previewing a change, rejecting an
+invalid file or refusing an overlapping request leaves the previous outcome
+visible. A restart resets the outcome to `startup`.
+
+### `ansage confirm`, `ansage rollback`
+
+Confirm the pending reload or restore its previous running configuration
+immediately. Both fail if no confirmation is pending. Neither writes the
+config file. After rollback, correct the file before restarting or reloading.
+See [timed reloads](/docs/guides/reload#roll-back-if-you-lose-access).
 
 ### `ansage upgrade [--binary PATH] [--dry-run] [--force] [--timeout SECONDS]`
 

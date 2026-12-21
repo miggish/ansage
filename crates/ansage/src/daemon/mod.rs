@@ -54,7 +54,7 @@ use crate::{
     rib::{self, Rib, RibConfig, RibMsg, SourceId},
 };
 use peer::Peer;
-use reload::reload_logged;
+use reload::Reloads;
 use systemd::{ready, sd_notify};
 
 /// Messages from peers waiting for the RIB.
@@ -173,6 +173,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
 
     let mut terminate = signal(SignalKind::terminate()).map_err(|err| err.to_string())?;
     let mut hangup = signal(SignalKind::hangup()).map_err(|err| err.to_string())?;
+    let mut reloads = Reloads::default();
     let exit = loop {
         tokio::select! {
             result = tokio::signal::ctrl_c() => {
@@ -183,23 +184,25 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
             }
             _ = terminate.recv() => break Exit::Stopped,
             Some(reply) = restart_rx.recv() => {
-                let _ = reply.send(());
+                if reloads.pending() {
+                    let _ = reply.send(Err("confirm or roll back the pending reload before restarting".into()));
+                    continue;
+                }
+                let _ = reply.send(Ok(()));
                 break Exit::Restart;
             }
             _ = hangup.recv() => {
                 info!("SIGHUP: reloading the config");
-                let _ = reload_logged(&mut daemon).await;
+                if let Err(err) = reloads.handle(&mut daemon, control::ReloadAction::Apply).await {
+                    error!(%err, "SIGHUP reload failed");
+                }
             }
-            Some(ReloadRequest { preview, reply }) = reload_rx.recv() => {
-                let result = if preview {
-                    daemon.prepare_reload().map(|(_, plan)| plan)
-                } else {
-                    info!("reload requested over the control socket");
-                    reload_logged(&mut daemon).await
-                };
-                let _ = reply.send(result.map(|plan| {
-                    serde_json::to_value(plan).expect("a plan serializes")
-                }));
+            _ = reloads.wait() => {
+                reloads.expire(&mut daemon).await;
+            }
+            Some(ReloadRequest { action, reply }) = reload_rx.recv() => {
+                let result = reloads.handle(&mut daemon, action).await;
+                let _ = reply.send(result);
             }
         }
     };

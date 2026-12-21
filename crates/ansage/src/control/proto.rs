@@ -16,6 +16,7 @@
 //! {"cmd":"peer","peer":"10.0.0.1","action":"enable"}      also "reset"
 //! {"cmd":"reload"}                       re-read the config file
 //! {"cmd":"reload_preview"}               validate and plan without applying
+//! {"cmd":"reload_status"}                confirmation timer, outcome and disk comparison
 //! {"cmd":"doctor"}                       session, RIB and kernel status
 //! {"cmd":"restart","dry_run":true}       what a restart would do per neighbor
 //! {"cmd":"restart","force":false}        end the sessions so neighbors with
@@ -97,6 +98,12 @@ pub enum Request {
     Announce {
         prefixes: Vec<String>,
     },
+    /// Separate command so older daemons cannot silently ignore expiry.
+    #[serde(rename = "announce_lease")]
+    AnnounceLease {
+        prefixes: Vec<String>,
+        ttl_seconds: std::num::NonZeroU32,
+    },
     /// Stop announcing our own prefixes.
     Withdraw {
         prefixes: Vec<String>,
@@ -112,6 +119,14 @@ pub enum Request {
     // the plan.
     #[serde(rename = "reload_preview")]
     ReloadPreview,
+    #[serde(rename = "reload_status")]
+    ReloadStatus,
+    #[serde(rename = "reload_confirmed")]
+    ReloadConfirmed {
+        seconds: std::num::NonZeroU32,
+    },
+    Confirm,
+    Rollback,
     Doctor,
     /// Exit for a restart (status 75) so that neighbors with Graceful
     /// Restart keep our routes. Refused when an Established neighbor would
@@ -379,9 +394,33 @@ pub struct Summary {
     pub rib: Stats,
     /// Our own prefixes.
     pub announce: Vec<String>,
+    /// Active announcement leases in announcement order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub leases: Vec<AnnouncementLease>,
     /// Since when we are drained (RFC 8326); null when not drained.
     pub drained: Option<Timestamp>,
     pub peers: Vec<PeerBrief>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AnnouncementLease {
+    pub prefix: String,
+    /// Remaining lifetime rounded up to whole seconds.
+    pub remaining_seconds: u64,
+}
+
+/// A safe subset of the daemon configuration, excluding authentication
+/// settings.
+#[derive(Debug, Serialize)]
+pub struct ReloadStatus {
+    pub outcome: String,
+    pub remaining_seconds: Option<u64>,
+    pub error: Option<String>,
+    pub disk: String,
+    pub asn: u32,
+    pub router_id: Ipv4Addr,
+    pub neighbors: Vec<SocketAddr>,
+    pub configured_prefixes: Vec<String>,
 }
 
 /// One line per neighbor in the summary.
