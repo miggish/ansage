@@ -10,8 +10,8 @@ export const repoUrl = `https://github.com/${gitConfig.user}/${gitConfig.repo}`;
 
 // the latest release, shown in the banner and on the home page
 export const release = {
-	version: "v0.4.0",
-	url: `${repoUrl}/releases/tag/v0.4.0`,
+	version: "v0.5.0",
+	url: `${repoUrl}/releases/tag/v0.5.0`,
 	// what is new, for the banner
-	highlights: "filters, BGP roles (RFC 9234) and ansage test",
+	highlights: "ansage doctor and reload previews",
 };

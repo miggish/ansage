@@ -40,9 +40,9 @@ const features = [
 	},
 	{
 		icon: SlidersHorizontal,
-		title: "Change at runtime",
-		text: "ansage announce and withdraw for health checks; ansage reload applies only what changed.",
-		href: "/docs/guides/health-checks",
+		title: "Preview a reload",
+		text: "Run ansage reload --dry-run to see which neighbors will reconnect and which prefixes will change.",
+		href: "/docs/guides/reload",
 	},
 	{
 		icon: Cpu,
@@ -52,9 +52,9 @@ const features = [
 	},
 	{
 		icon: Activity,
-		title: "Observable",
-		text: "ansage show, Prometheus metrics, a read-only JSON API and live events over SSE.",
-		href: "/docs/guides/metrics-api",
+		title: "Check router health",
+		text: "Run ansage doctor to check sessions, initial exports and kernel routes. Use --json for automation.",
+		href: "/docs/reference/cli",
 	},
 	{
 		icon: Shield,

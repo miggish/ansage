@@ -6,6 +6,7 @@ description: A session does not come up, a prefix is not announced, a command ca
 ## Where to look
 
 ```sh
+ansage doctor                    # session, export and kernel checks
 ansage show summary              # one line per neighbor: state, since when, prefixes
 ansage show peer 10.0.0.1        # last error, last down, negotiated capabilities, counters
 journalctl -u ansage -f          # the log

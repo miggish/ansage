@@ -1,0 +1,65 @@
+---
+title: Steer traffic
+description: Use an export filter to set communities, MED and AS-path prepends for individual prefixes or neighbors.
+---
+
+To make one upstream a backup for a prefix, give that neighbor an export
+filter. Keep `announce` as a list of prefixes. The filter changes what the
+neighbor sees on the wire.
+
+## Prefer a different upstream for one prefix
+
+This example adds two extra copies of AS64500 to the path for
+`192.0.2.0/24` on the backup link. Both links advertise the IPv6 prefix
+without extra prepends. Remote networks may still prefer the longer path
+if their local policy gives it higher priority.
+
+```toml title="ansage.toml"
+asn = 64500
+router_id = "203.0.113.1"
+announce = ["192.0.2.0/24", "2001:db8:1::/48"]
+
+[[neighbor]]
+address = "10.0.0.1"
+asn = 64501
+
+[[neighbor]]
+address = "10.0.1.1"
+asn = 64502
+export = "backup"
+
+[filter.backup]
+[[filter.backup.rule]]
+source = "own"
+prefixes = ["192.0.2.0/24"]
+action = "accept"
+prepend = 2
+
+[[filter.backup.rule]]
+source = "own"
+action = "accept"
+```
+
+The first matching rule wins. The second rule lets the other local prefixes
+through. Learned routes match neither rule and stay private.
+
+## Communities and MED
+
+Add `add_communities = ["64502:100"]` to the first rule if your provider
+documents that community for the behavior you want. To influence which of
+two links to the same AS receives traffic, set `med = 10` on the preferred
+link and a higher value on the other. The neighbor decides whether to
+compare MED. See [filter rules](/docs/guides/transit#rules) for all actions.
+
+## Verify the export
+
+```sh
+ansage check -c ansage.toml
+ansage test --offline -c ansage.toml 192.0.2.0/24
+ansage test --offline -c ansage.toml 2001:db8:1::/48
+```
+
+Compare the two neighbors in the `SENT AS` column. Once the file is in the
+running daemon's config location, use `ansage reload --dry-run` to preview
+which sessions will change. See [reload](/docs/guides/reload) for how to
+apply the file.
