@@ -37,7 +37,7 @@ struct Fake {
     nexthops: BTreeMap<u32, Nexthop>,
     /// ansage's routes: (prefix, table, metric) -> nexthop id.
     routes: BTreeMap<(Prefix, u32, u32), u32>,
-    /// Route adds for these prefixes fail with EINVAL.
+    /// Route changes for these prefixes fail with EINVAL.
     refuse: HashSet<Prefix>,
     /// Every apply() call.
     calls: Vec<Vec<Op>>,
@@ -110,6 +110,9 @@ impl Fake {
                 self.routes.insert(key, id);
             }
             Op::DeleteRoute(route) => {
+                if self.refuse.contains(&route.dst) {
+                    return Err(kernel_error(libc::EINVAL, "refused"));
+                }
                 let key = (route.dst, route.table, route.priority.unwrap());
                 self.routes
                     .remove(&key)
@@ -346,6 +349,26 @@ fn refused_routes_are_counted_and_retried() {
 
 #[test]
 fn a_failed_delete_is_retried() {
+    let mut fib = fib();
+    let gateway = a("10.0.0.2");
+    let keep = p("198.51.100.0/24");
+    let remove = p("203.0.113.0/24");
+    fib.update(&[(keep, Some(gateway)), (remove, Some(gateway))]);
+    fib.kernel().refuse.insert(remove);
+    fib.update(&[(remove, None::<IpAddr>)]);
+    assert_eq!(fib.count(RouteState::Failed), 1);
+    assert_eq!(fib.kernel().installed().len(), 2);
+    assert!(fib.needs_sweep());
+
+    fib.kernel().refuse.clear();
+    fib.refresh();
+    assert_eq!(fib.kernel().installed(), [(keep, gateway)]);
+    assert_eq!(fib.count(RouteState::Failed), 0);
+    assert!(!fib.needs_sweep());
+}
+
+#[test]
+fn deleting_an_absent_route_counts_as_success() {
     let mut fib = fib();
     fib.update(&[
         (p("198.51.100.0/24"), Some(a("10.0.0.2"))),

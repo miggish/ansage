@@ -1,5 +1,4 @@
-//! T    let sessions = sessions().lock().unwrap_or_else(|e|
-//! e.into_inner());lling neighbors to drop our routes when ansage panics.
+//! Telling neighbors to drop our routes when Ansage panics.
 //!
 //! With Graceful Restart a neighbor keeps our routes when the session ends
 //! without a NOTIFICATION, which is also what a crash looks like. So the

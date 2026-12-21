@@ -1044,6 +1044,62 @@ mod tests {
         ]
     }
 
+    #[test]
+    fn successive_sessions_do_not_inherit_deadlines_or_negotiation() {
+        // Vary the order of hold expiry, administrative reset and TCP loss.
+        // Each reconnect negotiates a different hold time on the same FSM.
+        for sequence in 0..18 {
+            let mut digits = sequence;
+            let mut h = Harness::new();
+            assert_eq!(h.event(Event::Start), [Action::Connect]);
+            for hold in [9, 0, 30] {
+                h.event(Event::TcpConnected);
+                h.event(Event::Message(peer_open(64501, hold, dual_stack())));
+                h.event(Event::Message(Message::Keepalive));
+                assert_eq!(h.fsm.state(), State::Established);
+                assert_eq!(h.fsm.peer().unwrap().hold_time, hold);
+                let deadline = h.fsm.next_deadline();
+                assert_eq!(
+                    deadline,
+                    (hold != 0).then(|| h.now + Duration::from_secs(u64::from(hold / 3)))
+                );
+                assert!(matches!(
+                    h.event(Event::Incoming)[..],
+                    [Action::RejectParked {
+                        reason: RejectReason::Established
+                    }]
+                ));
+                assert_eq!(h.fsm.next_deadline(), deadline);
+
+                let choices = if hold == 0 { 2 } else { 3 };
+                let (out, delay) = match digits % choices {
+                    0 if hold != 0 => {
+                        let out = h.advance(Duration::from_secs(hold.into()));
+                        assert_eq!(
+                            sent_notification(&out),
+                            Some((error_code::HOLD_TIMER_EXPIRED, 0))
+                        );
+                        (out, config().connect_retry)
+                    }
+                    1 => (h.event(Event::Reset), Duration::ZERO),
+                    _ => {
+                        if hold == 0 {
+                            assert!(h.advance(Duration::from_secs(3600)).is_empty());
+                        }
+                        (h.event(Event::TcpClosed), config().connect_retry)
+                    }
+                };
+                digits /= choices;
+                assert!(out.contains(&Action::Close));
+                assert_eq!(h.fsm.state(), State::Idle);
+                assert!(h.fsm.peer().is_none());
+                assert_eq!(h.fsm.negotiated(), Negotiated::default());
+                assert_eq!(h.fsm.next_deadline(), Some(h.now + delay));
+                assert_eq!(h.advance(delay), [Action::Connect]);
+            }
+        }
+    }
+
     struct Harness {
         fsm: Fsm,
         now: Instant,

@@ -11,7 +11,11 @@ use tracing::warn;
 /// are returned but are usually only worth a debug log: ansage runs the same
 /// without systemd.
 pub fn notify(state: &str) -> io::Result<()> {
-    let Some(path) = std::env::var_os("NOTIFY_SOCKET") else {
+    notify_at(std::env::var_os("NOTIFY_SOCKET").as_deref(), state)
+}
+
+fn notify_at(path: Option<&std::ffi::OsStr>, state: &str) -> io::Result<()> {
+    let Some(path) = path else {
         return Ok(());
     };
     let socket = UnixDatagram::unbound()?;
@@ -22,7 +26,7 @@ pub fn notify(state: &str) -> io::Result<()> {
         let addr = std::os::unix::net::SocketAddr::from_abstract_name(name)?;
         socket.send_to_addr(state.as_bytes(), &addr)?;
     } else {
-        socket.send_to(state.as_bytes(), &path)?;
+        socket.send_to(state.as_bytes(), path)?;
     }
     Ok(())
 }
@@ -65,14 +69,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("notify");
         let receiver = UnixDatagram::bind(&path).unwrap();
-        // SAFETY: no other test reads or writes NOTIFY_SOCKET.
-        unsafe { std::env::set_var("NOTIFY_SOCKET", &path) };
-        notify("READY=1").unwrap();
+        notify_at(Some(path.as_os_str()), "READY=1").unwrap();
         let mut buf = [0u8; 64];
         let n = receiver.recv(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"READY=1");
-        unsafe { std::env::remove_var("NOTIFY_SOCKET") };
-        notify("READY=1").unwrap();
+        notify_at(None, "READY=1").unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(reloading().starts_with("RELOADING=1\nMONOTONIC_USEC="));
     }
