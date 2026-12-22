@@ -23,7 +23,12 @@ answers (maintenance), [drain](/docs/guides/drain) instead.
 
 ## Withdraw if the checker stops
 
-Leave the prefix out of the config's `announce` list so it starts withdrawn.
+Put the prefix in `announce_managed` instead of `announce`, so it starts withdrawn:
+
+```toml title="/etc/ansage/ansage.toml"
+announce_managed = ["192.0.2.0/24", "2001:db8:1::/48"]
+```
+
 After the service passes your health checks, run this every 10 seconds while
 it stays healthy:
 
@@ -44,6 +49,23 @@ the lease on reload. A [timed rollback](/docs/guides/reload#health-checks-during
 respects newer health checks and the original expiry time of a saved lease.
 Restarting discards leases and restores the config,
 including any statically announced prefixes.
+
+## Health-managed prefixes
+
+A prefix in `announce_managed` waits for a health check after every start. Both
+`ansage announce` and a lease activate it. Prefer the lease: after a plain announce
+the prefix stays up if the checker dies. `ansage show summary` lists the managed
+prefixes that are withdrawn, and `ansage_managed_prefixes{state="withdrawn"}` counts them.
+
+- A prefix in both `announce` and `announce_managed` is a config error.
+- A reload that moves a prefix from `announce` to `announce_managed` keeps its current
+  announcement, so traffic is not interrupted. It lasts until a withdraw, the end of a
+  lease or a restart.
+- Moving it to `announce` announces it. Removing it from the config withdraws it.
+- ansage never installs a learned route for a managed prefix into the kernel, also
+  while the prefix is withdrawn.
+
+Prefixes that are in neither list can still be announced at runtime.
 
 ## A complete health check
 

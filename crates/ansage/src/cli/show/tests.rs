@@ -253,3 +253,25 @@ fn fib_status() {
         "{out}"
     );
 }
+
+#[test]
+fn managed_and_drained_prefixes_in_the_summary() {
+    let v = json!({
+        "now": 90_000, "drained": null, "peers": [],
+        "announce": ["192.0.2.0/24"],
+        "managed": [
+            {"prefix": "192.0.2.0/24", "announced": true},
+            {"prefix": "2001:db8:1::/48", "announced": false},
+        ],
+        "drained_prefixes": [{"prefix": "192.0.2.0/24", "since": 30_000}],
+    });
+    let out = summary(&v);
+    assert!(
+        out.contains("Health-managed: 1 of 2 announced, withdrawn: 2001:db8:1::/48\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Drained: 192.0.2.0/24 for 1m0s (ansage undrain 192.0.2.0/24 ends it)\n"),
+        "{out}"
+    );
+}

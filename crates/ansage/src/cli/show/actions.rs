@@ -70,6 +70,10 @@ pub fn reload(v: &Value, preview: bool) -> String {
         ("updated", "Neighbors updated without reconnecting"),
         ("announce", "Prefixes announced"),
         ("withdraw", "Prefixes withdrawn"),
+        (
+            "managed",
+            "Prefixes now health-managed (announcements kept)",
+        ),
     ] {
         let items: Vec<String> = list(&v[key]).iter().map(text).collect();
         if !items.is_empty() {
@@ -113,6 +117,26 @@ pub fn drain(v: &Value, drained: bool) -> String {
         (false, true) => "Drain ended: our routes go out as usual\n".into(),
         (false, false) => "Not drained\n".into(),
     }
+}
+
+/// Reply to `drain PREFIX...` (`drained` true) or `undrain PREFIX...`.
+pub fn drain_prefixes(v: &Value, drained: bool) -> String {
+    let (done, skipped) = if drained {
+        ("Drained", "Already drained")
+    } else {
+        ("Drain ended", "Not drained on its own")
+    };
+    let mut out = String::new();
+    for (label, key) in [(done, "changed"), (skipped, "unchanged")] {
+        let items: Vec<String> = list(&v[key]).iter().map(text).collect();
+        if !items.is_empty() {
+            let _ = writeln!(out, "{label}: {}", items.join(", "));
+        }
+    }
+    if !drained && !v["drained"].is_null() {
+        out.push_str("All own routes are still drained (ansage undrain ends it)\n");
+    }
+    out
 }
 
 /// Reply to `peer ... disable|enable|reset`.
@@ -190,6 +214,10 @@ pub fn reload_status(v: &Value) -> String {
                 items.join(", ")
             }
         );
+    }
+    let managed: Vec<_> = list(&v["managed_prefixes"]).iter().map(text).collect();
+    if !managed.is_empty() {
+        let _ = writeln!(out, "Health-managed prefixes: {}", managed.join(", "));
     }
     out
 }

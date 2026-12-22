@@ -44,7 +44,8 @@ Exits 1 with the reason if the file is invalid. It also reads `password_file`s.
 
 Active leases appear below the announced prefixes, for example
 `Lease: 192.0.2.0/24 (27s remaining)`. The JSON view includes the same
-lease information as the HTTP summary.
+lease information as the HTTP summary. With `announce_managed`, a line such as
+`Health-managed: 1 of 2 announced, withdrawn: 2001:db8:1::/48` follows.
 
 ```txt
 ansage 0.6.0, AS 64500, router ID 203.0.113.1, up 4.0s
@@ -55,7 +56,8 @@ ID  NEIGHBOR       AS     STATE        FOR   RCVD v4/v6  SENT v4/v6  DESCRIPTION
 1   10.0.0.1:179   64501  Established  4.0s  1/1         1/1         r1 (FRR)
 ```
 
-While drained, a line `Drained for ...` follows `Announcing`.
+While drained, a line `Drained for ...` follows `Announcing`. Each prefix drained on its
+own has a line `Drained: PREFIX for ...`.
 
 ### `ansage show peers`, `ansage show peer NEIGHBOR`
 
@@ -122,7 +124,7 @@ keeps them. Prefixes are parsed strictly: `10.0.0.1/8` is refused (`host bits se
 
 ## Drain
 
-### `ansage drain [--wait SECONDS]`, `ansage undrain`
+### `ansage drain [PREFIX...] [--wait SECONDS]`, `ansage undrain [PREFIX...]`
 
 ```txt
 $ ansage drain
@@ -130,6 +132,9 @@ Drained: our routes go out with GRACEFUL_SHUTDOWN 65535:0 until `ansage undrain`
 $ ansage undrain
 Drain ended: our routes go out as usual
 ```
+
+With prefixes, only those are drained or undrained. `ansage undrain` without a prefix leaves
+prefixes drained on their own as they are.
 
 `--wait` returns only once the drain is that many seconds old (an earlier drain counts). See
 [Drain a site](/docs/guides/drain).
@@ -193,7 +198,8 @@ confirm remote reachability or detect external edits to the kernel table.
 
 With `--dry-run`, validate and display the plan without applying it.
 The JSON plan lists `added`, `removed`, `updated` and `restarted` neighbors,
-`announce` and `withdraw` prefixes and any changes to kernel settings,
+`announce` and `withdraw` prefixes, prefixes that become health-managed in
+`managed` (omitted when there are none) and any changes to kernel settings,
 `max_prefix_restart` or `drain_time`.
 
 

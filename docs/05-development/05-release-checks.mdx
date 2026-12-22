@@ -7,15 +7,14 @@ description: Test upgrades and verify the artifacts attached to a release.
 
 In GitHub Actions, choose **Trigger Release**, select `main` and choose
 **Patch**, **Minor** or **Major**. Choose **Stable** or **Release Candidate**.
-Start with **Dry run** to review the proposed version and the diff for
-`Cargo.toml`, `Cargo.lock` and `test/fuzz/Cargo.lock`. The workflow runs CI
-and the default FRR/BIRD scenarios against that proposed version. A dry
-run ends there, without requesting an App token or changing Git refs.
+Leave **Dry run** checked at first to review the proposed version and the
+diff for `Cargo.toml`, `Cargo.lock` and `test/fuzz/Cargo.lock`. The workflow
+runs CI and the default FRR/BIRD scenarios against that proposed version. A
+dry run ends there, without requesting an App token or changing Git refs.
 
-For a real release, clear **Dry run** and personally certify the version
-change under the Developer Certificate of Origin. The workflow rechecks
-`main` and the version plan, then verifies the signature, author, message,
-tree and parent of the App commit before pushing.
+For a real release, clear **Dry run**. The workflow rechecks `main` and the
+version plan, then verifies the signature, author, message, tree and parent
+of the App commit before pushing.
 
 | Choice | Starting from 0.4.0 with a minor bump | Git refs |
 |---|---|---|

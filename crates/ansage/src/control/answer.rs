@@ -42,8 +42,17 @@ pub(crate) async fn answer(ctx: &Context, request: Request) -> Result<serde_json
                     }
                 })
                 .collect();
+            let managed = rib
+                .managed
+                .iter()
+                .map(|(prefix, announced)| super::proto::ManagedPrefix {
+                    prefix: prefix.to_string(),
+                    announced: *announced,
+                })
+                .collect();
             json(super::proto::Summary {
                 leases,
+                managed,
                 version: env!("CARGO_PKG_VERSION"),
                 asn: ctx.asn,
                 router_id: ctx.router_id,
@@ -52,6 +61,7 @@ pub(crate) async fn answer(ctx: &Context, request: Request) -> Result<serde_json
                 rib: rib.stats,
                 announce: rib.own.iter().map(ToString::to_string).collect(),
                 drained: rib.drained.map(Timestamp::from_instant),
+                drained_prefixes: drained_prefixes(&rib),
                 peers,
             })
         }
@@ -120,6 +130,8 @@ pub(crate) async fn answer(ctx: &Context, request: Request) -> Result<serde_json
         }
         Request::Drain => drain(ctx, true).await,
         Request::Undrain => drain(ctx, false).await,
+        Request::DrainPrefixes { prefixes } => drain_prefixes(ctx, true, &prefixes).await,
+        Request::UndrainPrefixes { prefixes } => drain_prefixes(ctx, false, &prefixes).await,
         Request::Announce { prefixes } => own(ctx, true, &prefixes, None).await,
         Request::AnnounceLease {
             prefixes,
@@ -380,6 +392,45 @@ pub(super) async fn drain(ctx: &Context, drained: bool) -> Result<serde_json::Va
     json(super::proto::DrainReply {
         changed: change.changed,
         drained: change.since.map(Timestamp::from_instant),
+        now: Timestamp::now(),
+    })
+}
+
+fn drained_prefixes(rib: &RibSummary) -> Vec<super::proto::DrainedPrefix> {
+    rib.drained_prefixes
+        .iter()
+        .map(|(prefix, since)| super::proto::DrainedPrefix {
+            prefix: prefix.to_string(),
+            since: Timestamp::from_instant(*since),
+        })
+        .collect()
+}
+
+async fn drain_prefixes(
+    ctx: &Context,
+    drained: bool,
+    prefixes: &[String],
+) -> Result<serde_json::Value, String> {
+    let prefixes = parse_prefixes(prefixes)?;
+    let change = ask_rib(ctx, |reply| RibMsg::DrainPrefixes {
+        drained,
+        prefixes,
+        reply,
+    })
+    .await?;
+    let text = |p: &[Prefix]| p.iter().map(ToString::to_string).collect::<Vec<_>>();
+    if !change.unknown.is_empty() {
+        return Err(format!(
+            "not our own prefixes, nothing drained: {}",
+            text(&change.unknown).join(", ")
+        ));
+    }
+    let rib = ask(ctx, Query::Summary).await?;
+    json(super::proto::PrefixDrainReply {
+        changed: text(&change.changed),
+        unchanged: text(&change.unchanged),
+        drained_prefixes: drained_prefixes(&rib),
+        drained: rib.drained.map(Timestamp::from_instant),
         now: Timestamp::now(),
     })
 }

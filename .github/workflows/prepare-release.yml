@@ -17,13 +17,9 @@ on:
         default: Patch
         options: [Patch, Minor, Major]
       dry_run:
-        description: Dry run
+        description: Dry run (clear to publish)
         type: boolean
-        default: false
-      sign_off:
-        description: I certify this version change under the Developer Certificate of Origin (developercertificate.org)
-        type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -40,10 +36,8 @@ jobs:
         env:
           TYPE: ${{ inputs.release_type }}
           DRY: ${{ inputs.dry_run }}
-          CERTIFIED: ${{ inputs.sign_off }}
         run: |
           test "$GITHUB_REF" = refs/heads/main || { echo "Select main"; exit 1; }
-          test "$DRY" = true || test "$CERTIFIED" = true || { echo "DCO certification required"; exit 1; }
           case "$TYPE" in
             Stable) refs="advance main and create tag" ;;
             'Release Candidate') refs="create tag only" ;;
@@ -86,7 +80,7 @@ jobs:
       - run: echo "Plan and locked metadata ${{ needs.plan.result }}, proposed tree CI ${{ needs.checks.result }}" >> "$GITHUB_STEP_SUMMARY"
 
   write:
-    if: github.ref == 'refs/heads/main' && !inputs.dry_run && inputs.sign_off
+    if: github.ref == 'refs/heads/main' && !inputs.dry_run
     needs: [plan, checks]
     runs-on: ubuntu-24.04
     env:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GitHub signs the detached App commit. Only expose it after checking the
-# exact tree, identity, certification and parent against the tested plan.
+# exact tree, identity, message and parent against the tested plan.
 set -euo pipefail
 repo="repos/$GITHUB_REPOSITORY"
 gh auth setup-git
@@ -18,8 +18,7 @@ if [[ "$remote_tree" != "$tree" ]]; then
     exit 1
 fi
 
-actor="$GITHUB_ACTOR <$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com>"
-message=$(printf 'Release v%s\n\nRelease-Run: %s\nDCO-Certified-by: %s' "$VERSION" "$GITHUB_RUN_ID" "$actor")
+message=$(printf 'Release v%s\n\nRelease-Run: %s' "$VERSION" "$GITHUB_RUN_ID")
 sha=$(gh api "$repo/git/commits" -f message="$message" -f tree="$tree" -f "parents[]=$GITHUB_SHA" --jq .sha)
 echo "Checking release commit $sha" >&2
 gh api "$repo/commits/$sha" | jq -e --arg tree "$tree" --arg base "$GITHUB_SHA" --arg message "$message" '

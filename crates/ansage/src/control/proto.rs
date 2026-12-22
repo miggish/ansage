@@ -12,6 +12,8 @@
 //! {"cmd":"rib","out":"10.0.0.1"}        what that neighbor was sent
 //! {"cmd":"announce","prefixes":["192.0.2.0/24"]}   own prefixes, at runtime
 //! {"cmd":"withdraw","prefixes":["192.0.2.0/24"]}
+//! {"cmd":"drain"}                        all own routes; also "undrain"
+//! {"cmd":"drain_prefixes","prefixes":["192.0.2.0/24"]}    also "undrain_prefixes"
 //! {"cmd":"peer","peer":"10.0.0.1","action":"disable","reason":"maintenance"}
 //! {"cmd":"peer","peer":"10.0.0.1","action":"enable"}      also "reset"
 //! {"cmd":"reload"}                       re-read the config file
@@ -113,6 +115,16 @@ pub enum Request {
     Drain,
     /// End a drain.
     Undrain,
+    // Separate commands: an older daemon would ignore the prefixes of a
+    // `drain` and drain everything.
+    #[serde(rename = "drain_prefixes")]
+    DrainPrefixes {
+        prefixes: Vec<String>,
+    },
+    #[serde(rename = "undrain_prefixes")]
+    UndrainPrefixes {
+        prefixes: Vec<String>,
+    },
     /// Re-read the config file and apply what changed.
     Reload,
     // A separate command prevents an older daemon ignoring a flag and applying
@@ -360,6 +372,25 @@ pub struct DrainReply {
     pub now: Timestamp,
 }
 
+/// Reply to `drain_prefixes` / `undrain_prefixes`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PrefixDrainReply {
+    /// Prefixes whose own drain began or ended.
+    pub changed: Vec<String>,
+    pub unchanged: Vec<String>,
+    /// All prefixes drained on their own now.
+    pub drained_prefixes: Vec<DrainedPrefix>,
+    /// Since when everything is drained; null without such a drain.
+    pub drained: Option<Timestamp>,
+    pub now: Timestamp,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DrainedPrefix {
+    pub prefix: String,
+    pub since: Timestamp,
+}
+
 /// Reply to `peer`.
 #[derive(Debug, Clone, Serialize)]
 pub struct PeerActionReply {
@@ -397,8 +428,14 @@ pub struct Summary {
     /// Active announcement leases in announcement order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub leases: Vec<AnnouncementLease>,
+    /// Prefixes from `announce_managed`, in config order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub managed: Vec<ManagedPrefix>,
     /// Since when we are drained (RFC 8326); null when not drained.
     pub drained: Option<Timestamp>,
+    /// Prefixes drained on their own (`ansage drain PREFIX`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drained_prefixes: Vec<DrainedPrefix>,
     pub peers: Vec<PeerBrief>,
 }
 
@@ -407,6 +444,13 @@ pub struct AnnouncementLease {
     pub prefix: String,
     /// Remaining lifetime rounded up to whole seconds.
     pub remaining_seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ManagedPrefix {
+    pub prefix: String,
+    /// false: withdrawn, waiting for `ansage announce`.
+    pub announced: bool,
 }
 
 /// A safe subset of the daemon configuration, excluding authentication
@@ -422,6 +466,8 @@ pub struct ReloadStatus {
     pub router_id: Ipv4Addr,
     pub neighbors: Vec<SocketAddr>,
     pub configured_prefixes: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub managed_prefixes: Vec<String>,
 }
 
 /// One line per neighbor in the summary.

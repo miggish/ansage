@@ -147,3 +147,30 @@ scn_K5() {
     [ "$(k_count)" = 0 ] || fail "kernel routes left after the stop: $(on srv-c ip route show proto bgp)"
     [ -z "$(on srv-c ip nexthop show)" ] || fail "nexthop objects left: $(on srv-c ip nexthop show)"
 }
+
+scenario K6 default - "health-managed prefixes: learned routes leave the kernel on reload and stay out from the start"
+scn_K6() {
+    local v4=192.0.2.0/24 v6=2001:db8:1::/48 net=10.201.2.0/24
+    local managed="announce_managed = [\"$v4\", \"$v6\"]"
+    allow_flap srv-c
+    trap 'srv_c_use ansage.toml' EXIT
+    k_start k6
+    wait_until 10 k_via_is "$v6" 2001:db8:201::2 || fail "$v6 not via r1"
+    wait_until 10 k_via_is "$net" "$R2" || fail "$net not via r2"
+
+    srv_c_conf k6 extra="[kernel]" top="$managed"
+    on srv-c ansage reload
+    wait_until 5 k_absent "$v4" || fail "$v4 still in the kernel after the reload"
+    wait_until 5 k_absent "$v6" || fail "$v6 still in the kernel after the reload"
+    k_via_is "$net" "$R2" || fail "the reload disturbed $net"
+
+    # Never announced since the start, but the routers send both prefixes.
+    SRV_C_SUPERVISED=1 srv_c_use gen-k6.toml
+    wait_until 20 k_via_is "$net" "$R2" || fail "$net not installed after the restart"
+    wait_until 10 eval 'on srv-c ansage show rib '"$v4"' --json | jq -e ".routes | length > 0" >/dev/null' ||
+        fail "srv-c learned no route for $v4: nothing to show"
+    wait_until 10 eval 'on srv-c ansage show rib '"$v6"' --json | jq -e ".routes | length > 0" >/dev/null' ||
+        fail "srv-c learned no route for $v6: nothing to show"
+    sleep 1
+    k_absent "$v4" && k_absent "$v6" || fail "a managed prefix is in the kernel before activation"
+}

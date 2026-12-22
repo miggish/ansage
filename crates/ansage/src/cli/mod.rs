@@ -41,13 +41,19 @@ pub enum Command {
     /// neighbors move traffic to other paths while the sessions stay up.
     /// Lasts until `undrain` or a restart; a reload keeps it.
     Drain {
+        /// Drain only these own prefixes; the others go out as usual.
+        prefixes: Vec<String>,
         /// Return only once the drain is this many seconds old (e.g. before
         /// stopping ansage in a deploy script).
         #[arg(long, value_name = "SECONDS")]
         wait: Option<u64>,
     },
     /// End a drain: our routes go out as usual again.
-    Undrain,
+    Undrain {
+        /// End the drain of these prefixes. Without any, end the drain of
+        /// all routes; prefixes drained on their own stay drained.
+        prefixes: Vec<String>,
+    },
     /// Re-read the config file and apply what changed (like SIGHUP, but
     /// with the result).
     Reload {
@@ -190,8 +196,15 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
                 output
             })
         }
-        Command::Drain { wait } => drain(socket, json, wait),
-        Command::Undrain => call(socket, json, Request::Undrain, |v| show::drain(v, false)),
+        Command::Drain { prefixes, wait } => drain(socket, json, prefixes, wait),
+        Command::Undrain { prefixes } if prefixes.is_empty() => {
+            call(socket, json, Request::Undrain, |v| show::drain(v, false))
+        }
+        Command::Undrain { prefixes } => {
+            call(socket, json, Request::UndrainPrefixes { prefixes }, |v| {
+                show::drain_prefixes(v, false)
+            })
+        }
         Command::Confirm => call(socket, json, Request::Confirm, |_| {
             "Reload confirmed\n".into()
         }),
@@ -282,10 +295,35 @@ fn call(
     }
 }
 
-/// `ansage drain [--wait S]`: drains, then waits until the drain is S
-/// seconds old (an earlier drain counts).
-fn drain(socket: &Path, json: bool, wait: Option<u64>) -> ExitCode {
-    let reply = match client::request(socket, Request::Drain) {
+/// When the drain of a reply began; for single prefixes the latest of those
+/// asked for.
+fn drain_since(reply: &serde_json::Value, single: bool) -> Option<u64> {
+    if !single {
+        return reply["drained"].as_u64();
+    }
+    let asked = |prefix: &serde_json::Value| {
+        ["changed", "unchanged"]
+            .iter()
+            .any(|key| reply[key].as_array().is_some_and(|l| l.contains(prefix)))
+    };
+    reply["drained_prefixes"]
+        .as_array()?
+        .iter()
+        .filter(|d| asked(&d["prefix"]))
+        .filter_map(|d| d["since"].as_u64())
+        .max()
+}
+
+/// `ansage drain [PREFIX...] [--wait S]`: drains, then waits until the drain
+/// is S seconds old (an earlier drain counts).
+fn drain(socket: &Path, json: bool, prefixes: Vec<String>, wait: Option<u64>) -> ExitCode {
+    let single = !prefixes.is_empty();
+    let request = if single {
+        Request::DrainPrefixes { prefixes }
+    } else {
+        Request::Drain
+    };
+    let reply = match client::request(socket, request) {
         Ok(reply) => reply,
         Err(err) => {
             eprintln!("ansage: {err}");
@@ -297,12 +335,17 @@ fn drain(socket: &Path, json: bool, wait: Option<u64>) -> ExitCode {
         out.push('\n');
         print!("{out}");
     } else {
-        print!("{}", show::drain(&reply, true));
+        let text = if single {
+            show::drain_prefixes(&reply, true)
+        } else {
+            show::drain(&reply, true)
+        };
+        print!("{text}");
     }
     let Some(wait) = wait else {
         return ExitCode::SUCCESS;
     };
-    let (Some(since), Some(now)) = (reply["drained"].as_u64(), reply["now"].as_u64()) else {
+    let (Some(since), Some(now)) = (drain_since(&reply, single), reply["now"].as_u64()) else {
         eprintln!("ansage: the reply has no drain time");
         return ExitCode::FAILURE;
     };
@@ -324,4 +367,20 @@ fn ttl_accepts_only_positive_whole_seconds() {
     for invalid in ["0s", "-1", "1.5s", "30ms", "4294967296"] {
         assert!(parse_seconds(invalid).is_err());
     }
+}
+
+#[test]
+fn waiting_counts_from_the_latest_requested_prefix() {
+    let reply = serde_json::json!({
+        "changed": ["192.0.2.0/24"],
+        "unchanged": ["2001:db8:1::/48"],
+        "drained": 1,
+        "drained_prefixes": [
+            {"prefix": "192.0.2.0/24", "since": 50},
+            {"prefix": "2001:db8:1::/48", "since": 20},
+            {"prefix": "198.51.100.0/24", "since": 90},
+        ],
+    });
+    assert_eq!(drain_since(&reply, true), Some(50));
+    assert_eq!(drain_since(&reply, false), Some(1));
 }

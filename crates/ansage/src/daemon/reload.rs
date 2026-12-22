@@ -142,12 +142,13 @@ impl Daemon {
             let restart = Duration::from_secs(secs);
             let _ = self.rib.send(RibMsg::MaxPrefixRestart(restart)).await;
         }
-        if !plan.announce.is_empty() || !plan.withdraw.is_empty() {
+        if !plan.announce.is_empty() || !plan.withdraw.is_empty() || !plan.managed.is_empty() {
             let (reply, rx) = oneshot::channel();
             let msg = RibMsg::ReloadOwn {
                 mode,
                 announce: plan.announce.clone(),
                 withdraw: plan.withdraw.clone(),
+                managed: self.config.announce_managed.clone(),
                 reply,
             };
             let _ = self.rib.send(msg).await;
@@ -190,6 +191,7 @@ async fn reload_logged(
             updated = ?plan.updated,
             announce = ?strings(&plan.announce),
             withdraw = ?strings(&plan.withdraw),
+            managed = ?strings(&plan.managed),
             "config reloaded"
         ),
         Err(err) => error!("config reload failed: {err}"),
@@ -251,6 +253,7 @@ impl Reloads {
             router_id: running.router_id,
             neighbors: running.neighbors.iter().map(|n| n.socket_addr()).collect(),
             configured_prefixes: strings(&running.announce),
+            managed_prefixes: strings(&running.announce_managed),
         })
     }
 

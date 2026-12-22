@@ -113,6 +113,19 @@ pub async fn render(ctx: &Context) -> String {
             "Own prefixes announced to neighbors.",
         )
         .sample("ansage_own_prefixes", &[], rib.own.len());
+        let announced = rib.managed.iter().filter(|(_, up)| *up).count();
+        let mut f = Family::new(
+            &mut out,
+            "ansage_managed_prefixes",
+            "gauge",
+            "Health-managed prefixes by state.",
+        );
+        for (state, count) in [
+            ("announced", announced),
+            ("withdrawn", rib.managed.len() - announced),
+        ] {
+            f.sample("ansage_managed_prefixes", &[("state", state)], count);
+        }
         Family::new(
             &mut out,
             "ansage_drained",
@@ -120,6 +133,13 @@ pub async fn render(ctx: &Context) -> String {
             "1 while our routes go out with GRACEFUL_SHUTDOWN (ansage drain).",
         )
         .sample("ansage_drained", &[], u8::from(rib.drained.is_some()));
+        Family::new(
+            &mut out,
+            "ansage_drained_prefixes",
+            "gauge",
+            "Prefixes drained on their own (ansage drain PREFIX).",
+        )
+        .sample("ansage_drained_prefixes", &[], rib.drained_prefixes.len());
     }
     Family::new(
         &mut out,

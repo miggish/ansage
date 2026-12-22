@@ -240,8 +240,19 @@ impl Rib {
                 .iter()
                 .filter_map(|prefix| self.leases.get(prefix).map(|&deadline| (*prefix, deadline)))
                 .collect(),
+            managed: self
+                .config
+                .managed
+                .iter()
+                .map(|prefix| (*prefix, self.config.announce.contains(prefix)))
+                .collect(),
             peers,
             drained: self.drained,
+            drained_prefixes: self
+                .drained_prefixes
+                .iter()
+                .map(|(&p, &at)| (p, at))
+                .collect(),
         }
     }
 

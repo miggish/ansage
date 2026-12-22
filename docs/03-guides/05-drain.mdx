@@ -14,6 +14,21 @@ ansage drain --wait 30 && systemctl stop ansage
 This drains for 30 s, then withdraws. `drain_time` does the same on every stop (a second
 SIGTERM ends the wait).
 
+## Drain one prefix
+
+Name prefixes to move only their traffic. The other prefixes go out unchanged:
+
+```sh
+ansage drain 192.0.2.0/24 --wait 30
+ansage undrain 192.0.2.0/24
+```
+
+This is independent of a drain of the whole site: `ansage undrain` without a prefix ends
+only the site's drain, and a prefix goes out drained while either is active. A drained
+prefix that a health check withdraws comes back drained. ansage refuses to drain a prefix
+that was never its own, and then changes nothing. A daemon without support for this
+rejects the request.
+
 ## What changes on the wire
 
 | Session | ansage sends |
@@ -61,6 +76,8 @@ Drained for 42.0s: our routes carry GRACEFUL_SHUTDOWN (ansage undrain ends it)
 ```
 
 The metric `ansage_drained` is 1 while drained; `/api/summary` has the drain start in `drained`.
+Prefixes drained on their own have a line each, are counted by `ansage_drained_prefixes` and
+listed in `drained_prefixes`.
 
 <Callout type="warn" title="Lifetime of a drain">
 A drain lasts until `ansage undrain`, survives a reload and ends with a restart or upgrade.

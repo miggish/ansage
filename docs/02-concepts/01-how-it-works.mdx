@@ -40,7 +40,8 @@ The prefixes in `announce` are ansage's own. They go to every neighbor (unless i
 says otherwise), are the best route for
 their prefix whatever a neighbor sends, and never go into the kernel. `ansage announce` and
 `ansage withdraw` change the set at runtime until the next restart; a reload applies only what
-changed in the file, so runtime changes survive it.
+changed in the file, so runtime changes survive it. Prefixes in `announce_managed` belong to
+ansage too, but start withdrawn until a [health check](/docs/guides/health-checks) announces them.
 
 ## Import and export
 

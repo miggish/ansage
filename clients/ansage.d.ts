@@ -9,7 +9,9 @@ export interface Summary {
     rib: Stats;
     announce: Array<string>;
     leases?: Array<AnnouncementLease>;
+    managed?: Array<ManagedPrefix>;
     drained?: number | null;
+    drained_prefixes?: Array<DrainedPrefix>;
     peers: Array<PeerBrief>;
 }
 
@@ -34,6 +36,7 @@ export interface Plan {
     updated: Array<string>;
     announce: Array<string>;
     withdraw: Array<string>;
+    managed?: Array<string>;
     max_prefix_restart: number | null;
     drain_time: number | null;
     kernel: Kernel | null;
@@ -58,6 +61,7 @@ export interface ReloadStatus {
     router_id: string;
     neighbors: Array<string>;
     configured_prefixes: Array<string>;
+    managed_prefixes?: Array<string>;
 }
 
 export interface Stats {
@@ -69,6 +73,16 @@ export interface Stats {
 export interface AnnouncementLease {
     prefix: string;
     remaining_seconds: number;
+}
+
+export interface ManagedPrefix {
+    prefix: string;
+    announced: boolean;
+}
+
+export interface DrainedPrefix {
+    prefix: string;
+    since: number;
 }
 
 export interface PeerBrief {

@@ -27,6 +27,11 @@ pub struct Plan {
     pub announce: Vec<Prefix>,
     #[serde(serialize_with = "as_strings")]
     pub withdraw: Vec<Prefix>,
+    /// Newly in `announce_managed`. A reload leaves their current state
+    /// alone: announced ones stay up, others wait for a health check.
+    #[serde(serialize_with = "as_strings")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub managed: Vec<Prefix>,
     pub max_prefix_restart: Option<u64>,
     /// New `drain_time` (applies to the next stop).
     pub drain_time: Option<u64>,
@@ -104,7 +109,8 @@ pub fn plan(old: &Config, new: &Config) -> Result<Plan, String> {
         .collect();
 
     let before: HashSet<&Prefix> = old.announce.iter().collect();
-    let after: HashSet<&Prefix> = new.announce.iter().collect();
+    let managed_before: HashSet<&Prefix> = old.announce_managed.iter().collect();
+    let after: HashSet<&Prefix> = new.announce.iter().chain(&new.announce_managed).collect();
     plan.announce = new
         .announce
         .iter()
@@ -114,7 +120,14 @@ pub fn plan(old: &Config, new: &Config) -> Result<Plan, String> {
     plan.withdraw = old
         .announce
         .iter()
+        .chain(&old.announce_managed)
         .filter(|p| !after.contains(p))
+        .copied()
+        .collect();
+    plan.managed = new
+        .announce_managed
+        .iter()
+        .filter(|p| !managed_before.contains(p))
         .copied()
         .collect();
     if old.max_prefix_restart != new.max_prefix_restart {
@@ -249,6 +262,32 @@ mod tests {
         let p = plan(&parse(BASE), &parse(&new)).unwrap();
         assert_eq!(p.drain_time, Some(30));
         assert!(p.restarted.is_empty(), "drain_time only matters at stop");
+    }
+
+    #[test]
+    fn managed_prefixes_move_without_a_withdrawal() {
+        let v4: Prefix = "192.0.2.0/24".parse().unwrap();
+        let v6: Prefix = "2001:db8:1::/48".parse().unwrap();
+        let fixed = parse(BASE);
+        let managed = parse(&BASE.replace("announce =", "announce_managed ="));
+        let neither =
+            parse(&BASE.replace("announce = [\"192.0.2.0/24\", \"2001:db8:1::/48\"]", ""));
+
+        let p = plan(&fixed, &managed).unwrap();
+        assert_eq!(p.managed, [v4, v6]);
+        assert!(p.announce.is_empty() && p.withdraw.is_empty());
+        assert!(!p.is_empty());
+
+        let p = plan(&managed, &fixed).unwrap();
+        assert_eq!(p.announce, [v4, v6]);
+        assert!(p.managed.is_empty() && p.withdraw.is_empty());
+
+        let p = plan(&neither, &managed).unwrap();
+        assert_eq!(p.managed, [v4, v6]);
+        assert!(p.announce.is_empty());
+        let p = plan(&managed, &neither).unwrap();
+        assert_eq!(p.withdraw, [v4, v6]);
+        assert!(plan(&managed, &managed).unwrap().is_empty());
     }
 
     #[test]

@@ -15,7 +15,7 @@ use tracing::info;
 
 use super::{
     PrefixReload, Rib,
-    msg::{DrainChange, OwnChange},
+    msg::{DrainChange, OwnChange, PrefixDrain},
     table::{LOCAL, Route},
 };
 
@@ -26,6 +26,19 @@ pub(super) enum Prior {
 }
 
 impl Rib {
+    /// Replaces the health-managed prefixes. Announcements stay as they are,
+    /// but a learned route for a new one has to leave the kernel.
+    pub(super) fn set_managed(&mut self, managed: Vec<Prefix>) {
+        for &prefix in &managed {
+            if self.protected.insert(prefix)
+                && let Some(fib) = &mut self.fib
+            {
+                fib.dirty.insert(prefix);
+            }
+        }
+        self.config.managed = managed;
+    }
+
     pub(super) fn reload_own(
         &mut self,
         mode: PrefixReload,
@@ -36,7 +49,10 @@ impl Rib {
         if mode == PrefixReload::Rollback {
             let mut up = Vec::new();
             let mut down = Vec::new();
-            for prefix in announce.into_iter().chain(withdraw) {
+            // A trial can also make a health-managed prefix static. Undoing
+            // that announces and withdraws nothing by config alone.
+            let managed = self.config.managed.clone();
+            for prefix in announce.into_iter().chain(withdraw).chain(managed) {
                 let Some(prior) = self.prior_own.remove(&prefix) else {
                     // A more recent runtime command owns this prefix.
                     continue;
@@ -105,6 +121,55 @@ impl Rib {
         }
     }
 
+    pub(super) fn is_drained(&self, prefix: &Prefix) -> bool {
+        self.drained.is_some() || self.drained_prefixes.contains_key(prefix)
+    }
+
+    /// Drains or undrains single prefixes, independent of [`Self::drain`]. A
+    /// withdrawn prefix comes back drained, so a health check that announces
+    /// it again does not end its drain.
+    pub(super) fn drain_prefixes(
+        &mut self,
+        drained: bool,
+        prefixes: Vec<Prefix>,
+        now: Instant,
+    ) -> PrefixDrain {
+        let mut change = PrefixDrain::default();
+        if drained {
+            // Holds every own prefix since the start, announced or not.
+            change.unknown = prefixes
+                .iter()
+                .filter(|p| !self.protected.contains(p))
+                .copied()
+                .collect();
+            if !change.unknown.is_empty() {
+                return change;
+            }
+        }
+        for prefix in prefixes {
+            if drained == self.drained_prefixes.contains_key(&prefix) {
+                if !change.changed.contains(&prefix) && !change.unchanged.contains(&prefix) {
+                    change.unchanged.push(prefix);
+                }
+                continue;
+            }
+            if drained {
+                self.drained_prefixes.insert(prefix, now);
+            } else {
+                self.drained_prefixes.remove(&prefix);
+            }
+            // During a drain of everything the route already goes out drained.
+            if self.drained.is_none() && self.config.announce.contains(&prefix) {
+                self.insert_own(prefix);
+            }
+            change.changed.push(prefix);
+        }
+        if !change.changed.is_empty() {
+            info!(drained, prefixes = ?change.changed, "prefix drain changed");
+        }
+        change
+    }
+
     /// Announces or withdraws our own prefixes; exports follow through the
     /// usual dirty tracking.
     pub(super) fn own(
@@ -155,7 +220,7 @@ impl Rib {
             PathAttr::Origin(Origin::Igp),
             PathAttr::AsPath(AsPath::default()),
         ];
-        if self.drained.is_some() {
+        if self.is_drained(&prefix) {
             own.push(PathAttr::LocalPref(0));
             own.push(PathAttr::Communities(vec![GRACEFUL_SHUTDOWN]));
         }

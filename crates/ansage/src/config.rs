@@ -62,6 +62,11 @@ pub struct Config {
     /// Our prefixes, announced to every neighbor.
     #[serde(default, deserialize_with = "prefixes")]
     pub announce: Vec<Prefix>,
+    /// Our prefixes that start withdrawn: a health check activates them with
+    /// `ansage announce`, best with `--ttl`. A prefix is either here or in
+    /// `announce`.
+    #[serde(default, deserialize_with = "prefixes")]
+    pub announce_managed: Vec<Prefix>,
     /// Seconds before reconnecting to a neighbor that exceeded its prefix
     /// limit.
     #[serde(default = "default_max_prefix_restart")]
@@ -720,6 +725,17 @@ impl Config {
                 return invalid(format!("prefix {prefix} is announced twice"));
             }
         }
+        let mut managed = HashSet::new();
+        for prefix in &self.announce_managed {
+            if announced.contains(prefix) {
+                return invalid(format!(
+                    "prefix {prefix} is in both announce and announce_managed"
+                ));
+            }
+            if !managed.insert(prefix) {
+                return invalid(format!("prefix {prefix} is in announce_managed twice"));
+            }
+        }
 
         if let Some(kernel) = &self.kernel {
             // 0 is "unspecified", 253 default and 255 local belong to the
@@ -1237,6 +1253,20 @@ mod tests {
             ))
             .is_err()
         );
+        for prefix in ["192.0.2.0/24", "2001:db8:1::/48"] {
+            let managed = format!("{base}announce_managed = [\"{prefix}\"]\n");
+            let config = parse(&managed).unwrap();
+            assert!(config.announce.is_empty());
+            assert_eq!(config.announce_managed, [prefix.parse().unwrap()]);
+            let err = parse(&format!("{managed}announce = [\"{prefix}\"]")).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("prefix {prefix} is in both announce and announce_managed")
+            );
+            let twice = format!("{base}announce_managed = [\"{prefix}\", \"{prefix}\"]");
+            let err = parse(&twice).unwrap_err();
+            assert!(err.to_string().contains("twice"), "{err}");
+        }
         let self_hop =
             "[[neighbor]]\naddress = \"192.0.2.2\"\nasn = 64501\nnext_hop_ipv4 = \"192.0.2.2\"\n";
         assert!(parse(&format!("{base}{self_hop}")).is_err());

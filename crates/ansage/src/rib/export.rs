@@ -305,7 +305,7 @@ impl Rib {
             }
             rule = verdict.rule;
         }
-        let extra_prepend = if own && self.drained.is_some() {
+        let extra_prepend = if own && self.is_drained(&prefix) {
             settings.drain_prepend
         } else {
             0

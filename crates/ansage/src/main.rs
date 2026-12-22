@@ -71,10 +71,14 @@ fn main() -> ExitCode {
             match Config::load(&path) {
                 Ok(config) => {
                     println!(
-                        "{}: OK, {} neighbors, {} own prefixes",
+                        "{}: OK, {} neighbors, {} own prefixes{}",
                         path.display(),
                         config.neighbors.len(),
-                        config.announce.len()
+                        config.announce.len(),
+                        match config.announce_managed.len() {
+                            0 => String::new(),
+                            n => format!(", {n} health-managed"),
+                        }
                     );
                     ExitCode::SUCCESS
                 }
