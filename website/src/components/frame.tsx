@@ -1,9 +1,11 @@
+import { Callout, cn as merge, Rule } from "@miggish/design";
 import type { ComponentProps, ReactNode } from "react";
 import { cn } from "@/lib/cn";
+import { heroGlow } from "@/lib/ui";
 
 /**
- * A band of the page with a dashed rule under it (ds-rule: across the frame column, with small
- * squares where it meets the guide lines).
+ * A band of the page with a dashed rule under it (the design system's Rule: across the frame
+ * column, with small squares where it meets the guide lines).
  */
 export function Section({
 	children,
@@ -11,6 +13,7 @@ export function Section({
 	inner,
 	rule = true,
 	bleed = false,
+	glow = false,
 	...props
 }: ComponentProps<"section"> & {
 	inner?: string;
@@ -18,31 +21,44 @@ export function Section({
 	rule?: boolean;
 	/** content runs from guide line to guide line, without the side padding */
 	bleed?: boolean;
+	/** the green light of a hero, top right */
+	glow?: boolean;
 	children: ReactNode;
 }) {
 	return (
-		<section className={className} {...props}>
+		<section className={cn(glow && "relative", className)} {...props}>
+			{glow && <div aria-hidden="true" className={heroGlow} />}
 			<div
 				className={cn(
+					glow && "relative",
 					// min-w-0: grid children may shrink below their content (long code lines)
 					"*:min-w-0",
-					!bleed && "px-4 md:px-10",
+					!bleed && "px-(--ds-gutter)",
 					inner,
 				)}
 			>
 				{children}
 			</div>
-			{rule && <div aria-hidden="true" className="ds-rule mx-0" />}
+			{rule && <Rule className="mx-0" />}
 		</section>
 	);
 }
 
-/** Mono, upper-case label above a heading (ds-label). */
+/** Mono, upper-case label above a heading, in the accent colour (like miggi.sh). */
 export function Eyebrow({ children, className }: ComponentProps<"p">) {
-	return <p className={cn("ds-label text-xs", className)}>{children}</p>;
+	return (
+		<p
+			className={merge(
+				"font-medium font-mono text-ok text-xs uppercase tracking-[0.16em]",
+				className,
+			)}
+		>
+			{children}
+		</p>
+	);
 }
 
-/** A dashed box with corner brackets in the ok tone, for short facts (ds-callout). */
+/** A dashed box with corner brackets in the ok tone, for short facts (the design system's Callout). */
 export function Bracketed({
 	children,
 	className,
@@ -51,8 +67,8 @@ export function Bracketed({
 	className?: string;
 }) {
 	return (
-		<div data-tone="ok" className={cn("ds-callout", className)}>
+		<Callout tone="ok" className={className}>
 			{children}
-		</div>
+		</Callout>
 	);
 }

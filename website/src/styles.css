@@ -2,7 +2,6 @@
 
 @import "@miggish/design/tailwind.css";
 @import "@miggish/design/base.css" layer(base);
-@import "@miggish/design/components.css" layer(components);
 @plugin "@tailwindcss/typography";
 
 /* Dark when the system says so, unless the toggle chose light (data-theme="light" on <html>);
@@ -21,24 +20,6 @@
 	}
 }
 
-@font-face {
-	font-family: "Geist";
-	font-style: normal;
-	font-display: swap;
-	font-weight: 100 900;
-	src: url("/assets/fonts/geist-latin-wght-normal.woff2")
-		format("woff2-variations");
-}
-
-@font-face {
-	font-family: "Geist Mono";
-	font-style: normal;
-	font-display: swap;
-	font-weight: 100 900;
-	src: url("/assets/fonts/geist-mono-latin-wght-normal.woff2")
-		format("woff2-variations");
-}
-
 @theme {
 	/* the terminal panel stays dark in both themes */
 	--color-terminal: oklch(0.155 0.004 286);
@@ -53,13 +34,14 @@
 	--container-frame: 80rem;
 }
 
-/* The docs need sidebar, text and table of contents side by side: a wider column. The gutter
-   matches the px-4 md:px-10 of the sections. */
-:root {
-	--ds-content-width: 80rem;
-	--ds-gutter: 1rem;
-
-	@media (min-width: 768px) {
+/* Side gutter as on miggi.sh (the column width is the design system's 80rem). */
+@media (min-width: 640px) {
+	:root {
+		--ds-gutter: 1.5rem;
+	}
+}
+@media (min-width: 1024px) {
+	:root {
 		--ds-gutter: 2.5rem;
 	}
 }
@@ -136,7 +118,7 @@
 	display: none;
 }
 
-/* the mode labels look like the buttons of a .ds-segmented */
+/* the mode labels look like the buttons of the design system's Segmented */
 .diagram .modes > label {
 	padding: 0.125rem 0.625rem;
 	color: var(--color-fg-muted);
@@ -398,8 +380,8 @@ dialog#search::backdrop {
 /* docs: the sidebar and the table of contents stay in view below the header */
 .docs-rail {
 	position: sticky;
-	top: 3.5rem;
-	height: calc(100dvh - 3.5rem);
+	top: var(--ds-header-height);
+	height: calc(100dvh - var(--ds-header-height));
 	overflow-y: auto;
 	overscroll-behavior: contain;
 	scrollbar-width: thin;

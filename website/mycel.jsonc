@@ -1,0 +1,38 @@
+// Mycel Pages: `bun run build`, then `miggi deploy` uploads out/ (the first deploy creates the
+// site). Next.js (static export); written by `miggi pages init`, then extended. The site's
+// settings are managed by this file: keys left out are reset to their defaults on every deploy.
+{
+	"site": "ansage",
+	"hostnames": ["ansage.sh", "www.ansage.sh"],
+	"https_redirect": true,
+	"canonical_hostname": "ansage.sh",
+	// Next's build files have a hash in their name: cache them for a year (like miggi.sh)
+	"cache_rules": [{ "path": "/_next/static/*", "action": { "ttl": 31536000 } }],
+	"header_rules": [
+		{
+			"path": "/_next/static/*",
+			"set": { "cache-control": "public, max-age=31536000, immutable" }
+		},
+		// the docs for agents (/docs/x.md): say the type explicitly, as on Vercel
+		{
+			"path": "*.md",
+			"set": { "content-type": "text/markdown; charset=utf-8" }
+		}
+	],
+	// checked by `miggi deploy` before it uploads: docs URLs are served as they are
+	"tests": [
+		{ "path": "/docs" },
+		{ "path": "/docs/guides/drain" },
+		{ "path": "/docs/guides/drain.md" },
+		{ "path": "/llms.txt" }
+	],
+	"assets": {
+		"directory": "./out",
+		// /docs/guides/drain serves drain.html; /docs/guides/drain.html redirects there
+		"html_handling": "auto-trailing-slash",
+		"not_found_handling": "404-page",
+		// docs for agents: /docs/x with `Accept: text/markdown` serves /docs/x.md (Vary: Accept),
+		// like the Accept routes in vercel.json
+		"markdown_negotiation": true
+	}
+}

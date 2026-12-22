@@ -1,9 +1,11 @@
 // The MDX components of the docs, rendered to HTML at build time. Every one of them needs a
 // Markdown form in src/markdown.ts too (checked by the build).
+import { Label, Callout as Panel } from "@miggish/design";
 import { ArrowRight, Check, Copy, Info, TriangleAlert } from "lucide-react";
 import type { MDXComponents } from "mdx/types";
 import { Children, type ComponentProps, type ReactNode, useId } from "react";
 import { ConfigReference } from "@/components/config-reference";
+import { A } from "@/components/link";
 import { cn } from "@/lib/cn";
 
 const shellLanguages = ["sh", "bash", "shell", "console"];
@@ -23,9 +25,9 @@ function Pre({
 	return (
 		<figure className="not-prose my-6 border bg-surface">
 			{title && (
-				<figcaption className="ds-label border-b px-4 py-2 normal-case">
+				<Label as="figcaption" className="border-b px-4 py-2 normal-case">
 					{title}
-				</figcaption>
+				</Label>
 			)}
 			<div className="group relative">
 				<pre
@@ -61,7 +63,7 @@ const calloutStyle = {
 		tone: "warn",
 		color: "text-warn",
 	},
-};
+} as const;
 
 function Callout({
 	type = "info",
@@ -75,16 +77,17 @@ function Callout({
 	const style = calloutStyle[type] ?? calloutStyle.info;
 	const Icon = style.icon;
 	return (
-		<aside
-			data-tone={style.tone}
-			className="ds-callout not-prose my-6 flex gap-3 px-4 py-3.5 text-sm sm:px-4 sm:py-3.5"
+		<Panel
+			as="aside"
+			tone={style.tone}
+			className="not-prose my-6 flex gap-3 px-4 py-3.5 text-sm sm:px-4 sm:py-3.5"
 		>
 			<Icon className={cn("mt-0.5 size-4 shrink-0", style.color)} />
 			<div className="min-w-0">
 				<p className="font-semibold">{title ?? style.title}</p>
 				<div className="callout-body prose prose-sm mt-1">{children}</div>
 			</div>
-		</aside>
+		</Panel>
 	);
 }
 
@@ -144,16 +147,17 @@ function Card({
 	children: ReactNode;
 }) {
 	return (
-		<a
+		<A
 			href={href}
-			className="ds-box group block p-4 transition-colors hover:bg-surface-2"
+			// the look of the design system's Box, on a link
+			className="box-corners border border-line bg-surface/60 group block p-4 transition-colors hover:bg-surface-2"
 		>
 			<p className="flex items-center gap-1.5 font-medium">
 				{title}
 				<ArrowRight className="size-3.5 text-fg-muted transition-transform group-hover:translate-x-0.5" />
 			</p>
 			<div className="mt-1 text-sm text-fg-muted">{children}</div>
-		</a>
+		</A>
 	);
 }
 
@@ -167,6 +171,8 @@ function Table(props: ComponentProps<"table">) {
 }
 
 export const mdxComponents: MDXComponents = {
+	// links in the Markdown: pages of this site navigate without a reload
+	a: A,
 	pre: Pre,
 	table: Table,
 	Callout,

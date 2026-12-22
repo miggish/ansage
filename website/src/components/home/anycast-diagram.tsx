@@ -128,8 +128,8 @@ export function AnycastDiagram({
 				/>
 			))}
 			<div className="mb-8 flex justify-center">
-				{/* styled like a .ds-segmented (styles.css, .diagram .modes) */}
-				<div className="modes ds-segmented">
+				{/* styled like the design system's Segmented (styles.css, .diagram .modes) */}
+				<div className="modes m-0 inline-flex min-w-0 gap-0.5 border border-line bg-surface p-0.5">
 					{modeKeys.map((m) => (
 						<label key={m} htmlFor={`diagram-${m}`} className="py-1">
 							{modes[m].label}

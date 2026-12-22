@@ -1,23 +1,38 @@
 import type { SVGProps } from "react";
 
-/** ansage's mark: a post horn (📯) on a brass tile. Same drawing as the favicon in build.tsx. */
+/** Hello Peer uses the green from Miggi's favicon. */
 export function Logo(props: SVGProps<SVGSVGElement>) {
 	return (
-		<svg viewBox="0 0 128 128" fill="none" aria-hidden="true" {...props}>
-			<rect width="128" height="128" rx="32" fill="#EDB24D" />
+		<svg
+			xmlns="http://www.w3.org/2000/svg"
+			viewBox="0 0 128 128"
+			aria-hidden="true"
+			{...props}
+		>
+			<rect width="128" height="128" rx="32" fill="#46CE83" />
 			<g
-				stroke="black"
-				strokeWidth="6"
+				fill="#191714"
+				stroke="#191714"
+				strokeWidth="5.5"
 				strokeLinecap="round"
 				strokeLinejoin="round"
 			>
-				<path d="M75.5785 69.0506C80.8804 78.2338 77.734 89.9763 68.5508 95.2783C59.3676 100.58 47.625 97.4338 42.3231 88.2506C37.0212 79.0674 40.1676 67.3248 49.3508 62.0229C58.534 56.721 70.2765 59.8674 75.5785 69.0506Z" />
-				<path d="M21.638 78.0229L67.826 51.3562M15.6667 74.0803L22.0667 85.1655" />
+				<g transform="rotate(-7 64 64)">
+					<path d="M31 49L25 24M97 49L103 24" strokeWidth="8" />
+					<rect x="15" y="46" width="98" height="57" rx="16" fill="#191714" />
+					<rect x="15" y="40" width="98" height="50" rx="16" fill="#fff9e9" />
+					<path d="M32 97h2m9 0h2m9 0h2" stroke="#46CE83" strokeWidth="4" />
+					<path d="M64 28V16M49 31l-6-8m36 8 6-8" strokeWidth="6" />
+					<path d="M28 61q7-13 14 0m44 0q7-13 14 0" fill="none" />
+					<path d="M50 61H78C77 85 51 85 50 61Z" />
+					<path
+						fill="#ff6946"
+						stroke="none"
+						d="M54 70Q64 64 74 70Q64 83 54 70"
+					/>
+					<path stroke="#ff6946" d="M29 73h6m58 0h6" />
+				</g>
 			</g>
-			<path
-				d="M62.9214 49.2612C74.8826 41.5342 83.0821 30.8472 87.5197 17.2C96.8687 26.993 103.447 38.3861 107.253 51.3791C93.2154 48.3986 79.8604 50.156 67.188 56.6513L62.9214 49.2612Z"
-				fill="black"
-			/>
 		</svg>
 	);
 }

@@ -5,7 +5,8 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-export const docsDir = join(import.meta.dir, "../../docs");
+// Next and the scripts both run from website/ (package.json scripts).
+export const docsDir = join(process.cwd(), "../docs");
 
 export interface Page {
 	/** /docs/guides/drain */

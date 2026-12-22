@@ -3,7 +3,7 @@
 	"framework": null,
 	"installCommand": "bun install --frozen-lockfile",
 	"buildCommand": "bun run build",
-	"outputDirectory": "dist",
+	"outputDirectory": "out",
 	"ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ../docs ../crates/ansage/src/config.rs",
 	"trailingSlash": false,
 	"routes": [
@@ -13,7 +13,9 @@
 				{
 					"type": "header",
 					"key": "accept",
-					"value": { "re": "text/markdown" }
+					"value": {
+						"re": "text/markdown"
+					}
 				}
 			],
 			"dest": "/docs.md",
@@ -28,7 +30,9 @@
 				{
 					"type": "header",
 					"key": "accept",
-					"value": { "re": "text/markdown" }
+					"value": {
+						"re": "text/markdown"
+					}
 				}
 			],
 			"dest": "/docs/$1.md",
@@ -42,12 +46,21 @@
 		{
 			"source": "/(.*)\\.md",
 			"headers": [
-				{ "key": "Content-Type", "value": "text/markdown; charset=utf-8" }
+				{
+					"key": "Content-Type",
+					"value": "text/markdown; charset=utf-8"
+				}
 			]
 		},
 		{
 			"source": "/docs/:path*",
-			"headers": [{ "key": "Vary", "value": "Accept" }]
+			"headers": [
+				{
+					"key": "Vary",
+					"value": "Accept"
+				}
+			]
 		}
-	]
+	],
+	"cleanUrls": true
 }

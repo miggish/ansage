@@ -1,20 +1,23 @@
-// The site's only script. Everything else (tabs, menus, the config reference) is HTML and CSS.
+"use client";
+// The site's only script of its own. Everything else (tabs, menus, the config reference) is HTML
+// and CSS, rendered at build time.
 // - theme toggle: sets data-theme="light|dark" on <html> and
 //   stores it; without a choice the CSS follows the system
 // - copy buttons: code blocks, the install command, a page's Markdown
 // - search: Pagefind's UI, loaded the first time the dialog opens
-
-const root = document.documentElement;
+// The handlers listen on the document, so the buttons need nothing but their data-* attribute.
+import { useEffect } from "react";
 
 function isDark() {
-	if (root.dataset.theme === "dark") return true;
-	if (root.dataset.theme === "light") return false;
+	const { theme } = document.documentElement.dataset;
+	if (theme === "dark") return true;
+	if (theme === "light") return false;
 	return matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
 function toggleTheme() {
 	const next = isDark() ? "light" : "dark";
-	root.dataset.theme = next;
+	document.documentElement.dataset.theme = next;
 	try {
 		localStorage.setItem("theme", next);
 	} catch {
@@ -43,6 +46,7 @@ async function copy(button: HTMLElement, text: string) {
 
 let searchLoaded: Promise<void> | undefined;
 
+/** Pagefind's UI from /pagefind/, written by `pagefind` after `next build` (not in dev). */
 function loadSearch() {
 	searchLoaded ??= new Promise<void>((resolve, reject) => {
 		const css = document.createElement("link");
@@ -77,12 +81,14 @@ async function openSearch() {
 	dialog.querySelector<HTMLInputElement>("input")?.focus();
 }
 
-document.addEventListener("click", (event) => {
+function onClick(event: MouseEvent) {
 	const target = event.target as HTMLElement;
 	const button = target.closest<HTMLElement>(
 		"[data-theme-toggle],[data-copy-code],[data-copy-text],[data-copy-url],[data-search-open]",
 	);
 	if (target instanceof HTMLDialogElement) target.close(); // a click on the backdrop
+	// pages change without a reload now, so a menu (native <details>) closes on a followed link
+	target.closest("a")?.closest("details")?.removeAttribute("open");
 	if (!button) return;
 	if ("themeToggle" in button.dataset) toggleTheme();
 	if ("searchOpen" in button.dataset) openSearch();
@@ -96,9 +102,9 @@ document.addEventListener("click", (event) => {
 			.then((res) => res.text())
 			.then((text) => copy(button, text));
 	}
-});
+}
 
-document.addEventListener("keydown", (event) => {
+function onKeydown(event: KeyboardEvent) {
 	const typing = (event.target as HTMLElement).closest(
 		"input, textarea, [contenteditable]",
 	);
@@ -109,4 +115,16 @@ document.addEventListener("keydown", (event) => {
 		event.preventDefault();
 		openSearch();
 	}
-});
+}
+
+export function SiteScript() {
+	useEffect(() => {
+		document.addEventListener("click", onClick);
+		document.addEventListener("keydown", onKeydown);
+		return () => {
+			document.removeEventListener("click", onClick);
+			document.removeEventListener("keydown", onKeydown);
+		};
+	}, []);
+	return null;
+}

@@ -1,3 +1,4 @@
+import { Tag } from "@miggish/design";
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { formatDefault, schema } from "@/lib/config-markdown.mjs";
@@ -43,9 +44,7 @@ export function ConfigReference() {
 										</span>
 										<span className="ms-auto shrink-0 font-mono text-xs">
 											{f.required ? (
-												<span data-tone="info" className="ds-tag">
-													required
-												</span>
+												<Tag tone="info">required</Tag>
 											) : value ? (
 												<span className="text-fg-muted">= {value}</span>
 											) : (

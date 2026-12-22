@@ -77,7 +77,7 @@ live outside ansage, see [Health checks](/docs/guides/health-checks).
 
 ## Check a router before a change
 
-In v0.5.0, run `ansage doctor` to check peer sessions, initial exports and
+Run `ansage doctor` to check peer sessions, initial exports and
 kernel route installation. Then preview a change to the running daemon's
 configuration without applying it.
 
@@ -89,3 +89,8 @@ ansage reload --dry-run
 Both commands accept `--json`. See the [CLI reference](/docs/reference/cli)
 for exit codes and the [reload guide](/docs/guides/reload) for the changes
 that reconnect a neighbor.
+
+## New in v0.6.0
+
+- [Announcement leases](/docs/guides/health-checks) let a health checker renew a prefix with `ansage announce 192.0.2.0/24 --ttl 30s`. If renewal stops, the route expires.
+- [Confirmed reloads](/docs/guides/reload) restore the previous configuration if you lose access before running `ansage confirm`. Check `ansage reload --status` for restart recovery before your first trial.
