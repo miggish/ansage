@@ -43,7 +43,10 @@ run the following from the repository root with Bash, jq and coreutils.
 timeout 45 bash test/upgrade.sh /path/to/previous/ansage /path/to/candidate/ansage
 ```
 
-The test uses a private socket and a supervisor that starts the candidate
+`timeout 60 bash test/upgrade-github.sh /path/to/candidate/ansage` covers
+`ansage upgrade --github` with local releases, including the rollback.
+
+The first test uses a private socket and a supervisor that starts the candidate
 after the old daemon exits with status 75. It checks that previewing a
 change against either generation leaves the active prefixes alone, then
 checks the candidate's diagnostics, timed rollback, saved recovery state, ordinary reload and invalid-config handling.

@@ -3,7 +3,7 @@
 
 use std::{
     io::{self, BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
+    os::{fd::AsRawFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -55,4 +55,38 @@ pub fn request(path: &Path, request: Request) -> Result<serde_json::Value, Clien
         Reply::Ok(value) => Ok(value),
         Reply::Error(message) => Err(ClientError::Ansage(message)),
     }
+}
+
+/// The process that listens on `path`.
+pub fn daemon_pid(path: &Path) -> Result<u32, ClientError> {
+    let stream = UnixStream::connect(path).map_err(|source| ClientError::Connect {
+        path: path.to_owned(),
+        source,
+    })?;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `stream` keeps the descriptor open during the call. The kernel
+    // writes at most `len` bytes, the size of `cred`, and any bytes are a
+    // valid ucred.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &raw mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // 0: the daemon is in a PID namespace we cannot see.
+    u32::try_from(cred.pid)
+        .ok()
+        .filter(|&pid| pid != 0)
+        .ok_or_else(|| io::Error::other("cannot see the ansage process from here").into())
 }

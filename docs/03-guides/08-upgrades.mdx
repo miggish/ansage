@@ -14,6 +14,28 @@ neighbor), ansage and its neighbors use Graceful Restart (RFC 4724) with the N b
 | ansage panics | Hard Reset / Cease from the panic hook | withdraw at once |
 | kill -9, OOM kill | nothing | keep the routes for `restart_time` |
 
+## Download from GitHub
+
+```sh
+sudo ansage upgrade --github
+```
+
+This needs `curl` and an installed ansage whose `ansage upgrade --help` lists `--github`. To get
+there from an older version, [deploy the binary](#deploying-a-new-binary) once by hand.
+
+The command downloads the latest [release](https://github.com/miggish/ansage/releases/latest) for
+x86_64 or aarch64 and checks it against the release's `SHA256SUMS`. The checksum finds a damaged
+download; for authenticity it relies on GitHub and HTTPS. Then it checks the new binary against
+the running config, installs it over the running one and restarts ansage as described below.
+
+- If ansage already runs the latest version, nothing changes and the exit status is 0. An older
+  release is refused.
+- If ansage or a neighbor does not come back in time, the command puts the previous binary back,
+  restarts ansage with it and exits 1.
+- `--dry-run` downloads and checks the release, but installs nothing.
+- The systemd unit and the config stay as they are. When the release notes mention a new unit,
+  run [the installer](/docs/getting-started/install#running-it-again).
+
 ## Deploying a new binary
 
 Before an upgrade, finish any pending timed reload. If `ansage reload --status`

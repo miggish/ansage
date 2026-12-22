@@ -47,7 +47,8 @@ With `Type=notify-reload` (or `Type=notify`) ansage reports through `NOTIFY_SOCK
 | `NOTIFY_SOCKET` | set by systemd; enables the notifications above |
 | `ANSAGE_STATE_DIR` | private persistent directory for [timed reload recovery](/docs/guides/reload#recovery-after-a-restart), set by the packaged service |
 | `ANSAGE_SUPERVISED=1` | tells `ansage upgrade` that a supervisor restarts ansage on exit 75, see [Run without systemd](/docs/guides/without-systemd) |
-| `ANSAGE_VERSION`, `ANSAGE_BASE_URL` | installer only, see [Install](/docs/getting-started/install#installer-options) |
+| `ANSAGE_BASE_URL` | where the installer and `ansage upgrade --github` download from, see [Install](/docs/getting-started/install#installer-options) |
+| `ANSAGE_VERSION` | installer only, see [Install](/docs/getting-started/install#installer-options) |
 
 ## Files
 

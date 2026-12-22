@@ -55,6 +55,7 @@ jobs:
           target=${{ matrix.arch }}-unknown-linux-musl
           (cd previous && cargo build --release --locked --target "$target" --bin ansage)
           timeout 45 bash test/upgrade.sh "previous/target/$target/release/ansage" ansage-${{ matrix.arch }}-linux-musl
+          timeout 60 bash test/upgrade-github.sh ansage-${{ matrix.arch }}-linux-musl
       - name: Inventory the target dependencies
         run: |
           cargo install cargo-cyclonedx --locked --version 0.5.10

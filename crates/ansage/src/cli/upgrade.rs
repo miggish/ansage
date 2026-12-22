@@ -12,17 +12,25 @@
 //!    that was Established to be Established again with our End-of-RIB sent:
 //!    that is what makes it drop the stale copies of our routes. The peer's
 //!    End-of-RIB does not matter here.
+//!
+//! With `--github` the binary is the latest release. It replaces the installed
+//! one right before step 3. If step 3 or 4 fails, the previous binary is put
+//! back and ansage restarted with it.
 
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 
-use super::{client, show};
+use super::{
+    client::{self, ClientError},
+    release::{self, Release},
+    show,
+};
 use crate::control::proto::Request;
 
 /// Poll interval while waiting for the new process.
@@ -30,15 +38,16 @@ const POLL: Duration = Duration::from_millis(250);
 /// Wait when the daemon reports no restart time (no graceful neighbor).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub fn run(
-    socket: &Path,
-    json: bool,
-    binary: Option<&Path>,
-    force: bool,
-    dry_run: bool,
-    timeout: Option<u64>,
-) -> ExitCode {
-    match upgrade(socket, json, binary, force, dry_run, timeout) {
+pub struct Options {
+    pub binary: Option<PathBuf>,
+    pub github: bool,
+    pub force: bool,
+    pub dry_run: bool,
+    pub timeout: Option<u64>,
+}
+
+pub fn run(socket: &Path, json: bool, options: &Options) -> ExitCode {
+    match upgrade(socket, json, options) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {
@@ -48,14 +57,8 @@ pub fn run(
     }
 }
 
-fn upgrade(
-    socket: &Path,
-    json: bool,
-    binary: Option<&Path>,
-    force: bool,
-    dry_run: bool,
-    timeout: Option<u64>,
-) -> Result<bool, String> {
+fn upgrade(socket: &Path, json: bool, options: &Options) -> Result<bool, String> {
+    let force = options.force;
     let request = |r| client::request(socket, r).map_err(|err| err.to_string());
     let plan = request(Request::Restart {
         force,
@@ -64,17 +67,39 @@ fn upgrade(
     if !json {
         print!("{}", show::restart_plan(&plan));
     }
-    if let Some(binary) = binary {
+    if let Some(binary) = &options.binary {
         let version = check_binary(binary, plan["config"].as_str())?;
         if !json {
             println!("New binary: {version}, config OK");
         }
     }
+    let release = if options.github {
+        let running = request(Request::Summary)?["version"]
+            .as_str()
+            .ok_or("the running ansage did not report its version")?
+            .to_owned();
+        let release = Release::download(socket)?;
+        let version = check_binary(&release.binary(), plan["config"].as_str())?;
+        if !release::is_newer(&version, &running)? {
+            if json {
+                print_json(&json!({"up_to_date": true, "version": running, "ok": true}));
+            } else {
+                println!("Already up to date: ansage {running}");
+            }
+            return Ok(true);
+        }
+        if !json {
+            println!("Latest release: {version} (running {running}), checksum and config OK");
+        }
+        Some(release)
+    } else {
+        None
+    };
     let refused: Vec<String> = list(&plan["refused"])
         .iter()
         .filter_map(|r| r.as_str().map(str::to_owned))
         .collect();
-    if dry_run {
+    if options.dry_run {
         if json {
             print_json(&plan);
         } else if !refused.is_empty() {
@@ -94,16 +119,142 @@ fn upgrade(
         .filter(|n| n["action"].as_str() != Some("down"))
         .filter_map(|n| n["address"].as_str().map(str::to_owned))
         .collect();
-    let old_start = plan["started"].clone();
-    let timeout = timeout
+    let timeout = options
+        .timeout
         .map(Duration::from_secs)
         .or(plan["restart_time"].as_u64().map(Duration::from_secs))
         .unwrap_or(DEFAULT_TIMEOUT);
-
-    request(Request::Restart {
+    let restart = Request::Restart {
         force,
         dry_run: false,
-    })?;
+    };
+
+    if let Some(release) = &release {
+        release.install()?;
+    }
+    match (client::request(socket, restart.clone()), &release) {
+        (Ok(_), _) => {}
+        (Err(ClientError::Ansage(err)), Some(release)) => {
+            release.restore()?;
+            return Err(format!("{err}; nothing was restarted or changed"));
+        }
+        // The connection broke: ansage may be restarting. Waiting tells.
+        (Err(_), Some(_)) => {}
+        (Err(err), None) => return Err(err.to_string()),
+    }
+    let restarted = wait(socket, json, &plan["started"], &waiting, timeout);
+    let ok = restarted.ok();
+    let mut report = json!({
+        "plan": plan,
+        "restarted_after_ms": restarted.after.map(|d| d.as_millis() as u64),
+        "back_after_ms": restarted.back.iter().map(|(a, d)| (a.clone(), d.as_millis() as u64)).collect::<BTreeMap<_, _>>(),
+        "missing": restarted.missing,
+        "ok": ok,
+    });
+    if !json {
+        restarted.print(timeout);
+    }
+    if let (false, Some(release)) = (ok, &release) {
+        let result = roll_back(
+            socket, json, release, restart, &restarted, &waiting, timeout,
+        );
+        report["rolled_back"] = json!(result.is_ok());
+        if json {
+            print_json(&report);
+        }
+        return match result {
+            Ok(()) => Err("upgrade failed, rolled back to the previous binary".into()),
+            Err(err) => Err(format!("upgrade failed: {err}")),
+        };
+    }
+    if json {
+        print_json(&report);
+    } else if ok {
+        println!("Upgrade done");
+    }
+    Ok(ok)
+}
+
+/// Puts the previous binary back and gets ansage running with it.
+fn roll_back(
+    socket: &Path,
+    json: bool,
+    release: &Release,
+    restart: Request,
+    failed: &Restarted,
+    waiting: &[String],
+    timeout: Duration,
+) -> Result<(), String> {
+    if !json {
+        println!("Upgrade failed, putting the previous binary back");
+    }
+    release.restore()?;
+    // If the new ansage never came up, its supervisor keeps starting the
+    // binary and finds the previous one now.
+    if failed.after.is_some()
+        && let Err(ClientError::Ansage(err)) = client::request(socket, restart)
+    {
+        release.install()?;
+        return Err(format!("the new ansage keeps running: {err}"));
+    }
+    let restarted = wait(
+        socket,
+        json,
+        &failed.started,
+        waiting,
+        timeout.max(DEFAULT_TIMEOUT),
+    );
+    if restarted.after.is_none() {
+        return Err(
+            "the previous binary is back in place, but ansage does not run: start it, e.g. systemctl restart ansage"
+                .into(),
+        );
+    }
+    if !json {
+        restarted.print(timeout.max(DEFAULT_TIMEOUT));
+    }
+    Ok(())
+}
+
+/// What happened after a restart was asked for.
+#[derive(Default)]
+struct Restarted {
+    /// Until the new process answered; None: it never did.
+    after: Option<Duration>,
+    /// Its start time.
+    started: Value,
+    /// Until each neighbor was back with our full table.
+    back: BTreeMap<String, Duration>,
+    missing: Vec<String>,
+}
+
+impl Restarted {
+    fn ok(&self) -> bool {
+        self.after.is_some() && self.missing.is_empty()
+    }
+
+    fn print(&self, timeout: Duration) {
+        if self.after.is_none() {
+            println!("ansage did not come back within {} s", timeout.as_secs());
+        } else if !self.missing.is_empty() {
+            println!(
+                "Not back within {} s: {}",
+                timeout.as_secs(),
+                self.missing.join(", ")
+            );
+        }
+    }
+}
+
+/// Waits for a process with another start time than `old_start`, then for
+/// the neighbors in `waiting`.
+fn wait(
+    socket: &Path,
+    json: bool,
+    old_start: &Value,
+    waiting: &[String],
+    timeout: Duration,
+) -> Restarted {
     let start = Instant::now();
     if !json {
         println!(
@@ -112,21 +263,21 @@ fn upgrade(
             waiting.len()
         );
     }
-
-    let mut restarted_after = None;
-    let mut back: BTreeMap<String, Duration> = BTreeMap::new();
+    let mut result = Restarted::default();
     // Always until the new process is up, also with no neighbor to wait for.
-    while start.elapsed() < timeout && (restarted_after.is_none() || back.len() < waiting.len()) {
+    while start.elapsed() < timeout && (result.after.is_none() || result.back.len() < waiting.len())
+    {
         std::thread::sleep(POLL);
         // Errors while the old process exits and the new one starts.
         let Ok(summary) = client::request(socket, Request::Summary) else {
             continue;
         };
-        if summary["started"] == old_start {
+        if summary["started"] == *old_start {
             continue;
         }
-        if restarted_after.is_none() {
-            restarted_after = Some(start.elapsed());
+        if result.after.is_none() {
+            result.after = Some(start.elapsed());
+            result.started = summary["started"].clone();
             if !json {
                 println!("ansage is back after {}", secs(start.elapsed()));
             }
@@ -140,38 +291,20 @@ fn upgrade(
             };
             let done =
                 p["status"]["state"] == "Established" && p["rib"]["initial_sync_done"] == true;
-            if done && waiting.iter().any(|w| w == address) && !back.contains_key(address) {
-                back.insert(address.to_owned(), start.elapsed());
+            if done && waiting.iter().any(|w| w == address) && !result.back.contains_key(address) {
+                result.back.insert(address.to_owned(), start.elapsed());
                 if !json {
                     println!("  {address:<40} back after {}", secs(start.elapsed()));
                 }
             }
         }
     }
-
-    let missing: Vec<&String> = waiting.iter().filter(|w| !back.contains_key(*w)).collect();
-    let ok = restarted_after.is_some() && missing.is_empty();
-    if json {
-        print_json(&json!({
-            "plan": plan,
-            "restarted_after_ms": restarted_after.map(|d| d.as_millis() as u64),
-            "back_after_ms": back.iter().map(|(a, d)| (a.clone(), d.as_millis() as u64)).collect::<BTreeMap<_, _>>(),
-            "missing": missing,
-            "ok": ok,
-        }));
-    } else if restarted_after.is_none() {
-        println!("ansage did not come back within {} s", timeout.as_secs());
-    } else if !missing.is_empty() {
-        let missing: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
-        println!(
-            "Not back within {} s: {}",
-            timeout.as_secs(),
-            missing.join(", ")
-        );
-    } else {
-        println!("Upgrade done");
-    }
-    Ok(ok)
+    result.missing = waiting
+        .iter()
+        .filter(|w| !result.back.contains_key(*w))
+        .cloned()
+        .collect();
+    result
 }
 
 /// Runs the new binary with `--version` and `check` against the running

@@ -248,12 +248,13 @@ immediately. Both fail if no confirmation is pending. Neither writes the
 config file. After rollback, correct the file and run an ordinary reload to clear the saved copy.
 See [timed reloads](/docs/guides/reload#roll-back-if-you-lose-access).
 
-### `ansage upgrade [--binary PATH] [--dry-run] [--force] [--timeout SECONDS]`
+### `ansage upgrade [--binary PATH | --github] [--dry-run] [--force] [--timeout SECONDS]`
 
 | Option | Meaning |
 |---|---|
 | `--binary PATH` | the binary systemd will start; checked with `--version` and `check` against the running config first |
-| `--dry-run` | only show, per neighbor, whether it keeps or withdraws our routes |
+| `--github` | download the latest release, check it and install it over the running binary first; put the previous one back if the upgrade fails. See [Download from GitHub](/docs/guides/upgrades#download-from-github) |
+| `--dry-run` | only show, per neighbor, whether it keeps or withdraws our routes; with `--github` also download and check the release, without installing it |
 | `--force` | restart even if a neighbor would withdraw our routes, or nothing would start ansage again |
 | `--timeout SECONDS` | how long to wait for the neighbors; default: the restart time |
 

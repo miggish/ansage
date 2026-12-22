@@ -2,6 +2,7 @@
 //! daemon over its control socket and prints the reply.
 
 mod client;
+mod release;
 mod show;
 pub mod test;
 mod upgrade;
@@ -84,6 +85,12 @@ pub enum Command {
         /// `check` against the running config before anything happens.
         #[arg(long)]
         binary: Option<PathBuf>,
+        /// Download the latest release from GitHub, check it like --binary
+        /// and against its SHA256SUMS, and install it over the running
+        /// binary. Puts the previous one back if the upgrade fails. Needs
+        /// curl and usually root.
+        #[arg(long, conflicts_with = "binary")]
+        github: bool,
         /// Restart even if a neighbor without graceful restart would
         /// withdraw our routes, or ansage does not run under systemd.
         #[arg(long)]
@@ -240,10 +247,20 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
         Command::Doctor => call(socket, json, Request::Doctor, show::doctor),
         Command::Upgrade {
             binary,
+            github,
             force,
             dry_run,
             timeout,
-        } => upgrade::run(socket, json, binary.as_deref(), force, dry_run, timeout),
+        } => {
+            let options = upgrade::Options {
+                binary,
+                github,
+                force,
+                dry_run,
+                timeout,
+            };
+            upgrade::run(socket, json, &options)
+        }
         Command::Check => unreachable!("handled before the socket"),
         Command::Test(args) => test::live(socket, json, &args),
         Command::DebugCrash => call(socket, json, Request::Crash, |_| String::new()),

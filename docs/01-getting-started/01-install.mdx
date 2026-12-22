@@ -80,7 +80,7 @@ It enables the service and starts it once a config exists.
 Running the installer again is safe: only changed files are replaced (the old ones are kept as
 `.bak.<time>`), and a new config is checked with the new binary and applied with a reload.
 A running ansage keeps the old binary until `ansage upgrade`, or until you pass `--restart`,
-which runs it for you. See [Upgrades](/docs/guides/upgrades).
+which runs it for you. `sudo ansage upgrade --github` updates only the binary. See [Upgrades](/docs/guides/upgrades).
 
 ## The systemd unit
 
