@@ -61,9 +61,18 @@ fn event(v: &Value) -> String {
         time::format(Timestamp(v["at"].as_u64().unwrap_or(0))),
         text(&v["type"])
     );
-    for key in ["neighbor", "state"] {
+    for key in ["prefix", "neighbor", "state", "action"] {
         if !v[key].is_null() {
             line.push_str(&format!("  {}", text(&v[key])));
+        }
+    }
+    if v["prefix"].is_null() && v["neighbor"].is_null() {
+        line.push_str("  all own prefixes");
+    }
+    if !v["source"].is_null() {
+        line.push_str(&format!("  by {}", text(&v["source"])));
+        if !v["user"].is_null() {
+            line.push_str(&format!(", user {}", text(&v["user"])));
         }
     }
     if !v["reason"].is_null() {

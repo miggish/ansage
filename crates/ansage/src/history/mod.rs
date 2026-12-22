@@ -1,6 +1,6 @@
 //! What happened, for `ansage watch`: a bounded log in memory.
 //!
-//! The tasks that make a change record it ([`Log::neighbor`]). Readers
+//! The tasks that make a change record it ([`Log::record`]). Readers
 //! hold a [`Cursor`] and fetch what is new, so a slow reader costs the
 //! writers nothing: events it did not fetch in time are gone, and the next
 //! batch says how many ([`Item::Gap`]).
@@ -8,13 +8,15 @@
 mod event;
 pub mod time;
 
-pub use event::{Data, Event, EventJson, Kind};
+pub use event::{Cause, Data, Event, EventJson, Kind, Source};
 
 use std::{
     collections::{HashMap, VecDeque},
     net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard},
 };
+
+use ansage_bgp::wire::Prefix;
 
 use crate::{peer::status::Timestamp, rib::SourceId};
 
@@ -134,15 +136,18 @@ impl Log {
         self.state().neighbors.clone()
     }
 
-    /// The session of `neighbor` changed.
-    pub fn neighbor(&self, neighbor: SourceId, data: Data) {
+    pub fn record(&self, prefix: Option<Prefix>, neighbor: Option<SourceId>, data: Data) {
         let mut state = self.state();
+        if state.events.limit == 0 {
+            return;
+        }
         let seq = state.next_seq;
         state.next_seq += 1;
         state.events.push(Event {
             seq,
             at: Timestamp::now(),
-            neighbor: Some(neighbor),
+            prefix,
+            neighbor,
             data,
         });
     }

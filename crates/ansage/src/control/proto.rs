@@ -11,7 +11,7 @@
 //! {"cmd":"rib","family":"ipv6","limit":50}
 //! {"cmd":"rib","out":"10.0.0.1"}        what that neighbor was sent
 //! {"cmd":"announce","prefixes":["192.0.2.0/24"]}   own prefixes, at runtime
-//! {"cmd":"withdraw","prefixes":["192.0.2.0/24"]}
+//! {"cmd":"withdraw","prefixes":["192.0.2.0/24"],"reason":"disk full"}
 //! {"cmd":"drain"}                        all own routes; also "undrain"
 //! {"cmd":"drain_prefixes","prefixes":["192.0.2.0/24"]}    also "undrain_prefixes"
 //! {"cmd":"peer","peer":"10.0.0.1","action":"disable","reason":"maintenance"}
@@ -101,31 +101,54 @@ pub enum Request {
     /// Announce our own prefixes.
     Announce {
         prefixes: Vec<String>,
+        /// Recorded with the change, never sent to a neighbor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Separate command so older daemons cannot silently ignore expiry.
     #[serde(rename = "announce_lease")]
     AnnounceLease {
         prefixes: Vec<String>,
         ttl_seconds: std::num::NonZeroU32,
+        /// Recorded with the change, never sent to a neighbor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Stop announcing our own prefixes.
     Withdraw {
         prefixes: Vec<String>,
+        /// Recorded with the change, never sent to a neighbor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Our own routes go out with GRACEFUL_SHUTDOWN (RFC 8326) until
     /// `undrain` or a restart.
-    Drain,
+    Drain {
+        /// Recorded with the change, never sent to a neighbor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// End a drain.
-    Undrain,
+    Undrain {
+        /// Recorded with the change, never sent to a neighbor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     // Separate commands: an older daemon would ignore the prefixes of a
     // `drain` and drain everything.
     #[serde(rename = "drain_prefixes")]
     DrainPrefixes {
         prefixes: Vec<String>,
+        /// Recorded with the change, never sent to a neighbor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     #[serde(rename = "undrain_prefixes")]
     UndrainPrefixes {
         prefixes: Vec<String>,
+        /// Recorded with the change, never sent to a neighbor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Re-read the config file and apply what changed.
     Reload,
@@ -382,6 +405,10 @@ pub struct OwnReply {
     pub unchanged: Vec<String>,
     /// All our prefixes now.
     pub announce: Vec<String>,
+    /// The reason as given with the request; an older ansage ignores it and
+    /// leaves this out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Reply to `drain` / `undrain`.
@@ -392,6 +419,10 @@ pub struct DrainReply {
     /// Since when we are drained; null when not drained.
     pub drained: Option<Timestamp>,
     pub now: Timestamp,
+    /// The reason as given with the request; an older ansage ignores it and
+    /// leaves this out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Reply to `drain_prefixes` / `undrain_prefixes`.
@@ -405,6 +436,10 @@ pub struct PrefixDrainReply {
     /// Since when everything is drained; null without such a drain.
     pub drained: Option<Timestamp>,
     pub now: Timestamp,
+    /// The reason as given with the request; an older ansage ignores it and
+    /// leaves this out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

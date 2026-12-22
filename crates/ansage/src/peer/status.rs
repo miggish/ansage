@@ -461,8 +461,9 @@ impl Reporter {
         self.seen = seen;
         if state_changed && seen.0 == State::Established {
             self.logged = None;
-            self.log.neighbor(
-                self.id,
+            self.log.record(
+                None,
+                Some(self.id),
                 Data::Neighbor {
                     state: seen.0,
                     reason: None,
@@ -535,8 +536,9 @@ impl Reporter {
         if self.logged.as_ref() == Some(&reason) {
             return;
         }
-        self.log.neighbor(
-            self.id,
+        self.log.record(
+            None,
+            Some(self.id),
             Data::Neighbor {
                 state: State::Idle,
                 reason: Some(reason.as_str().into()),

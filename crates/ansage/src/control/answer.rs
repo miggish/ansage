@@ -14,11 +14,22 @@ use super::{
 };
 use crate::{
     fib::{FibMsg, FibQuery},
+    history::{Cause, Data, Source},
     peer::status::{PeerCommand, PeerHandle, Timestamp},
     rib::{PeerRibStatus, Query, RibMsg, RibSummary, RouteInfo, RoutePage, SourceId},
 };
 
+/// Answers a request that does not come from a known user.
 pub(crate) async fn answer(ctx: &Context, request: Request) -> Result<serde_json::Value, String> {
+    answer_user(ctx, None, request).await
+}
+
+/// `user` is recorded with the changes the request makes.
+pub(super) async fn answer_user(
+    ctx: &Context,
+    user: Option<u32>,
+    request: Request,
+) -> Result<serde_json::Value, String> {
     let peers = ctx.peers();
     match request {
         Request::Summary => {
@@ -129,24 +140,33 @@ pub(crate) async fn answer(ctx: &Context, request: Request) -> Result<serde_json
             }
             panic!("crash requested over the control socket (ANSAGE_CRASH_TEST)");
         }
-        Request::Drain => drain(ctx, true).await,
-        Request::Undrain => drain(ctx, false).await,
-        Request::DrainPrefixes { prefixes } => drain_prefixes(ctx, true, &prefixes).await,
-        Request::UndrainPrefixes { prefixes } => drain_prefixes(ctx, false, &prefixes).await,
-        Request::Announce { prefixes } => own(ctx, true, &prefixes, None).await,
+        Request::Drain { reason } => drain(ctx, true, cause(user, reason)?).await,
+        Request::Undrain { reason } => drain(ctx, false, cause(user, reason)?).await,
+        Request::DrainPrefixes { prefixes, reason } => {
+            drain_prefixes(ctx, true, &prefixes, cause(user, reason)?).await
+        }
+        Request::UndrainPrefixes { prefixes, reason } => {
+            drain_prefixes(ctx, false, &prefixes, cause(user, reason)?).await
+        }
+        Request::Announce { prefixes, reason } => {
+            own(ctx, true, &prefixes, None, cause(user, reason)?).await
+        }
         Request::AnnounceLease {
             prefixes,
             ttl_seconds,
+            reason,
         } => {
             let ttl = std::time::Duration::from_secs(ttl_seconds.get().into());
-            own(ctx, true, &prefixes, Some(ttl)).await
+            own(ctx, true, &prefixes, Some(ttl), cause(user, reason)?).await
         }
-        Request::Withdraw { prefixes } => own(ctx, false, &prefixes, None).await,
+        Request::Withdraw { prefixes, reason } => {
+            own(ctx, false, &prefixes, None, cause(user, reason)?).await
+        }
         Request::Peer {
             peer,
             action,
             reason,
-        } => peer_action(ctx, &peer, action, reason).await,
+        } => peer_action(ctx, &peer, action, reason, user).await,
         Request::Rib {
             prefix,
             family,
@@ -242,6 +262,25 @@ pub(crate) async fn answer(ctx: &Context, request: Request) -> Result<serde_json
             })
         }
     }
+}
+
+/// Longest reason in bytes.
+const MAX_REASON: usize = 256;
+
+fn cause(user: Option<u32>, reason: Option<String>) -> Result<Cause, String> {
+    if let Some(reason) = &reason {
+        if reason.len() > MAX_REASON {
+            return Err(format!("the reason is longer than {MAX_REASON} bytes"));
+        }
+        if reason.chars().any(char::is_control) {
+            return Err("the reason has a line break or another control character".into());
+        }
+    }
+    Ok(Cause {
+        source: Source::Control,
+        user,
+        reason: reason.map(Into::into),
+    })
 }
 
 fn families(family: Option<Family>) -> Vec<Afi> {
@@ -370,12 +409,15 @@ pub(super) async fn own(
     announce: bool,
     prefixes: &[String],
     ttl: Option<std::time::Duration>,
+    cause: Cause,
 ) -> Result<serde_json::Value, String> {
     let prefixes = parse_prefixes(prefixes)?;
+    let reason = cause.reason.as_deref().map(str::to_owned);
     let change = ask_rib(ctx, |reply| RibMsg::Own {
         ttl,
         announce,
         prefixes,
+        cause,
         reply,
     })
     .await?;
@@ -385,15 +427,27 @@ pub(super) async fn own(
         changed: text(change.changed),
         unchanged: text(change.unchanged),
         announce: text(rib.own),
+        reason,
     })
 }
 
-pub(super) async fn drain(ctx: &Context, drained: bool) -> Result<serde_json::Value, String> {
-    let change = ask_rib(ctx, |reply| RibMsg::Drain { drained, reply }).await?;
+pub(super) async fn drain(
+    ctx: &Context,
+    drained: bool,
+    cause: Cause,
+) -> Result<serde_json::Value, String> {
+    let reason = cause.reason.as_deref().map(str::to_owned);
+    let change = ask_rib(ctx, |reply| RibMsg::Drain {
+        drained,
+        cause,
+        reply,
+    })
+    .await?;
     json(super::proto::DrainReply {
         changed: change.changed,
         drained: change.since.map(Timestamp::from_instant),
         now: Timestamp::now(),
+        reason,
     })
 }
 
@@ -411,11 +465,14 @@ async fn drain_prefixes(
     ctx: &Context,
     drained: bool,
     prefixes: &[String],
+    cause: Cause,
 ) -> Result<serde_json::Value, String> {
     let prefixes = parse_prefixes(prefixes)?;
+    let reason = cause.reason.as_deref().map(str::to_owned);
     let change = ask_rib(ctx, |reply| RibMsg::DrainPrefixes {
         drained,
         prefixes,
+        cause,
         reply,
     })
     .await?;
@@ -433,6 +490,7 @@ async fn drain_prefixes(
         drained_prefixes: drained_prefixes(&rib),
         drained: rib.drained.map(Timestamp::from_instant),
         now: Timestamp::now(),
+        reason,
     })
 }
 
@@ -441,6 +499,7 @@ async fn peer_action(
     filter: &str,
     action: PeerAction,
     reason: Option<String>,
+    user: Option<u32>,
 ) -> Result<serde_json::Value, String> {
     let peers = ctx.peers();
     let selected: Vec<&PeerHandle> = peers
@@ -460,6 +519,11 @@ async fn peer_action(
     if reason.is_some() && action != PeerAction::Disable {
         return Err("a reason only goes with disable".into());
     }
+    let cause = Cause {
+        source: Source::Control,
+        user,
+        reason: reason.as_deref().map(Into::into),
+    };
     let command = match action {
         PeerAction::Disable => PeerCommand::Disable {
             reason: reason.unwrap_or_else(|| "disabled by the operator".into()),
@@ -471,6 +535,8 @@ async fn peer_action(
         .await
         .map_err(|_| "the peer task did not take the command".to_string())?
         .map_err(|_| "the peer task is not running".to_string())?;
+    let data = Data::Action { action, cause };
+    ctx.log.record(None, Some(handle.neighbor.id), data);
     json(super::proto::PeerActionReply {
         id: handle.neighbor.id,
         address: handle.neighbor.address,

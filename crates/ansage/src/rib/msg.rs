@@ -37,7 +37,7 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use super::table::SourceId;
-use crate::fib::Gateway;
+use crate::{fib::Gateway, history::Cause};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrefixReload {
@@ -87,6 +87,7 @@ pub enum RibMsg {
         announce: bool,
         ttl: Option<Duration>,
         prefixes: Vec<Prefix>,
+        cause: Cause,
         reply: oneshot::Sender<OwnChange>,
     },
     /// Apply both halves of a config change in one RIB turn.
@@ -104,12 +105,14 @@ pub enum RibMsg {
     /// prepends on eBGP, so neighbors move traffic elsewhere first.
     Drain {
         drained: bool,
+        cause: Cause,
         reply: oneshot::Sender<DrainChange>,
     },
     /// The same for single prefixes, next to a drain of everything.
     DrainPrefixes {
         drained: bool,
         prefixes: Vec<Prefix>,
+        cause: Cause,
         reply: oneshot::Sender<PrefixDrain>,
     },
     /// The FIB task can take another batch.

@@ -35,11 +35,17 @@ pub enum Command {
         ttl: Option<std::num::NonZeroU32>,
         #[arg(required = true)]
         prefixes: Vec<String>,
+        /// Why, for `ansage watch`. Neighbors do not see it.
+        #[arg(long, value_name = "TEXT")]
+        reason: Option<String>,
     },
     /// Stop announcing own prefixes at runtime (until restart or reload).
     Withdraw {
         #[arg(required = true)]
         prefixes: Vec<String>,
+        /// Why, for `ansage watch`. Neighbors do not see it.
+        #[arg(long, value_name = "TEXT")]
+        reason: Option<String>,
     },
     /// Drain (RFC 8326): send our routes with GRACEFUL_SHUTDOWN 65535:0
     /// (iBGP: LOCAL_PREF 0, eBGP: `drain_prepend` extra prepends), so
@@ -52,12 +58,18 @@ pub enum Command {
         /// stopping ansage in a deploy script).
         #[arg(long, value_name = "SECONDS")]
         wait: Option<u64>,
+        /// Why, for `ansage watch`. Neighbors do not see it.
+        #[arg(long, value_name = "TEXT")]
+        reason: Option<String>,
     },
     /// End a drain: our routes go out as usual again.
     Undrain {
         /// End the drain of these prefixes. Without any, end the drain of
         /// all routes; prefixes drained on their own stay drained.
         prefixes: Vec<String>,
+        /// Why, for `ansage watch`. Neighbors do not see it.
+        #[arg(long, value_name = "TEXT")]
+        reason: Option<String>,
     },
     /// Re-read the config file and apply what changed (like SIGHUP, but
     /// with the result).
@@ -201,15 +213,22 @@ fn parse_seconds(value: &str) -> Result<std::num::NonZeroU32, String> {
 pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
     match command {
         Command::Show { what } => show::run(socket, json, what),
-        Command::Announce { prefixes, ttl } => {
+        Command::Announce {
+            prefixes,
+            ttl,
+            reason,
+        } => {
+            let given = reason.is_some();
             let request = match ttl {
                 Some(ttl_seconds) => Request::AnnounceLease {
                     prefixes,
                     ttl_seconds,
+                    reason,
                 },
-                None => Request::Announce { prefixes },
+                None => Request::Announce { prefixes, reason },
             };
             call(socket, json, request, |v| {
+                warn_reason(v, given);
                 let mut output = show::own(v, true);
                 if let Some(seconds) = ttl {
                     output.push_str(&format!("Lease set for {seconds}s\n"));
@@ -217,13 +236,25 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
                 output
             })
         }
-        Command::Drain { prefixes, wait } => drain(socket, json, prefixes, wait),
-        Command::Undrain { prefixes } if prefixes.is_empty() => {
-            call(socket, json, Request::Undrain, |v| show::drain(v, false))
-        }
-        Command::Undrain { prefixes } => {
-            call(socket, json, Request::UndrainPrefixes { prefixes }, |v| {
-                show::drain_prefixes(v, false)
+        Command::Drain {
+            prefixes,
+            wait,
+            reason,
+        } => drain(socket, json, prefixes, wait, reason),
+        Command::Undrain { prefixes, reason } => {
+            let (given, single) = (reason.is_some(), !prefixes.is_empty());
+            let request = if single {
+                Request::UndrainPrefixes { prefixes, reason }
+            } else {
+                Request::Undrain { reason }
+            };
+            call(socket, json, request, |v| {
+                warn_reason(v, given);
+                if single {
+                    show::drain_prefixes(v, false)
+                } else {
+                    show::drain(v, false)
+                }
             })
         }
         Command::Confirm => call(socket, json, Request::Confirm, |_| {
@@ -281,9 +312,13 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
         Command::Check => unreachable!("handled before the socket"),
         Command::Test(args) => test::live(socket, json, &args),
         Command::DebugCrash => call(socket, json, Request::Crash, |_| String::new()),
-        Command::Withdraw { prefixes } => call(socket, json, Request::Withdraw { prefixes }, |v| {
-            show::own(v, false)
-        }),
+        Command::Withdraw { prefixes, reason } => {
+            let given = reason.is_some();
+            call(socket, json, Request::Withdraw { prefixes, reason }, |v| {
+                warn_reason(v, given);
+                show::own(v, false)
+            })
+        }
         Command::Peer { neighbor, action } => {
             let (action, reason) = match action {
                 PeerCmd::Disable { reason } => (PeerAction::Disable, reason),
@@ -297,6 +332,13 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
             };
             call(socket, json, request, show::peer_action)
         }
+    }
+}
+
+/// An older daemon makes the change but ignores the reason.
+fn warn_reason(reply: &serde_json::Value, given: bool) {
+    if given && reply["reason"].is_null() {
+        eprintln!("ansage: the running ansage is older and did not record the reason");
     }
 }
 
@@ -350,12 +392,19 @@ fn drain_since(reply: &serde_json::Value, single: bool) -> Option<u64> {
 
 /// `ansage drain [PREFIX...] [--wait S]`: drains, then waits until the drain
 /// is S seconds old (an earlier drain counts).
-fn drain(socket: &Path, json: bool, prefixes: Vec<String>, wait: Option<u64>) -> ExitCode {
+fn drain(
+    socket: &Path,
+    json: bool,
+    prefixes: Vec<String>,
+    wait: Option<u64>,
+    reason: Option<String>,
+) -> ExitCode {
+    let given = reason.is_some();
     let single = !prefixes.is_empty();
     let request = if single {
-        Request::DrainPrefixes { prefixes }
+        Request::DrainPrefixes { prefixes, reason }
     } else {
-        Request::Drain
+        Request::Drain { reason }
     };
     let reply = match client::request(socket, request) {
         Ok(reply) => reply,
@@ -369,6 +418,7 @@ fn drain(socket: &Path, json: bool, prefixes: Vec<String>, wait: Option<u64>) ->
         out.push('\n');
         print!("{out}");
     } else {
+        warn_reason(&reply, given);
         let text = if single {
             show::drain_prefixes(&reply, true)
         } else {

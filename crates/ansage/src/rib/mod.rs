@@ -54,7 +54,12 @@ use ansage_bgp::wire::Safi;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::{config::NeighborRole, fib::Gateway, policy};
+use crate::{
+    config::NeighborRole,
+    fib::Gateway,
+    history::{Data, Log, Source},
+    policy,
+};
 use fib::FibOut;
 use pool::{AttrId, AttrPool};
 use table::{DecisionProcess, SourceInfo, Table};
@@ -148,6 +153,7 @@ pub struct Rib {
     leases: HashMap<Prefix, Instant>,
     prior_own: HashMap<Prefix, own::Prior>,
     fib: Option<FibOut>,
+    log: Log,
     /// Next hops the kernel cannot reach, as the FIB task reported them.
     unreachable: HashSet<Gateway>,
     /// Every prefix that was one of our own or health-managed since the
@@ -174,6 +180,7 @@ impl Rib {
             leases: HashMap::new(),
             prior_own: HashMap::new(),
             fib: None,
+            log: Log::new(0),
             unreachable: HashSet::new(),
             protected: HashSet::new(),
         };
@@ -183,6 +190,16 @@ impl Rib {
         }
         rib.protected.extend(rib.config.managed.iter().copied());
         rib
+    }
+
+    /// Records what changes from now on in `log`, and first what the config
+    /// announces.
+    pub fn attach_log(&mut self, log: Log) {
+        self.log = log;
+        for &prefix in &self.config.announce {
+            let data = Data::Announce(Source::Startup.into());
+            self.log.record(Some(prefix), None, data);
+        }
     }
 
     /// The sender for a peer's messages, while its session is up.
@@ -256,12 +273,14 @@ impl Rib {
                 ttl,
                 announce,
                 prefixes,
+                cause,
                 reply,
             } => {
                 let change = self.own(
                     announce,
                     prefixes,
                     ttl.map(|duration| Instant::now() + duration),
+                    &cause,
                 );
                 let _ = reply.send(change);
             }
@@ -277,16 +296,21 @@ impl Rib {
                 let _ = reply.send(changes);
             }
             RibMsg::ConfirmOwn => self.prior_own.clear(),
-            RibMsg::Drain { drained, reply } => {
-                let change = self.drain(drained, Instant::now());
+            RibMsg::Drain {
+                drained,
+                cause,
+                reply,
+            } => {
+                let change = self.drain(drained, Instant::now(), &cause);
                 let _ = reply.send(change);
             }
             RibMsg::DrainPrefixes {
                 drained,
                 prefixes,
+                cause,
                 reply,
             } => {
-                let change = self.drain_prefixes(drained, prefixes, Instant::now());
+                let change = self.drain_prefixes(drained, prefixes, Instant::now(), &cause);
                 let _ = reply.send(change);
             }
             RibMsg::FibReady => {

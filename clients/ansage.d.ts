@@ -68,9 +68,13 @@ export interface EventJson {
     seq: number;
     at: number;
     type: string;
+    prefix?: string;
     neighbor?: string;
     neighbor_id?: number;
     state?: string;
+    action?: string;
+    source?: string;
+    user?: number;
     reason?: string;
 }
 

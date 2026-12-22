@@ -18,6 +18,7 @@ use bytes::Bytes;
 
 use crate::{
     config::NeighborRole,
+    history::Source,
     policy::{Export, Import},
 };
 
@@ -221,7 +222,7 @@ impl Rib {
             .filter_map(|(&prefix, &at)| (at <= now).then_some(prefix))
             .collect();
         if !expired.is_empty() {
-            self.own(false, expired, None);
+            self.own(false, expired, None, &Source::Lease.into());
         }
         let due: Vec<SourceId> = self
             .stale

@@ -47,7 +47,8 @@ struct Server {
 /// A context over a running RIB with neighbors 1 and 2; keep the sender
 /// and the reporters alive while it is used.
 fn context() -> (Arc<Context>, mpsc::Sender<RibMsg>, Vec<status::Reporter>) {
-    let rib = Rib::new(RibConfig {
+    let log = Log::new(100);
+    let mut rib = Rib::new(RibConfig {
         local_asn: 64500,
         announce: vec!["192.0.2.0/24".parse().unwrap()],
         managed: Vec::new(),
@@ -55,10 +56,10 @@ fn context() -> (Arc<Context>, mpsc::Sender<RibMsg>, Vec<status::Reporter>) {
         peers: HashMap::from([(1, PeerSettings::default()), (2, PeerSettings::default())]),
         install_families: [false, false],
     });
+    rib.attach_log(log.clone());
     let (rib_tx, rib_rx) = mpsc::channel(16);
     tokio::spawn(rib::run(rib, rib_rx));
 
-    let log = Log::new(100);
     let mut reporters = Vec::new();
     let mut peers = Vec::new();
     for (id, address) in [(1, "10.0.0.1:179"), (2, "10.0.0.2:1179")] {
@@ -127,7 +128,11 @@ impl Client {
 
     async fn recv(&mut self) -> Value {
         let mut reply = String::new();
-        self.reader.read_line(&mut reply).await.unwrap();
+        let read = self.reader.read_line(&mut reply);
+        tokio::time::timeout(Duration::from_secs(10), read)
+            .await
+            .expect("a reply in time")
+            .unwrap();
         assert!(reply.ends_with('\n'), "reply is one line: {reply:?}");
         serde_json::from_str(&reply).unwrap()
     }
@@ -758,6 +763,50 @@ async fn watch_clients_leave_room_for_commands() {
         let mut client = Client::connect(&server.path).await;
         assert!(client.send(r#"{"cmd":"summary"}"#).await["ok"].is_object());
         clients.push(client);
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn changes_are_recorded_with_user_and_reason() {
+    let server = start("reasons").await;
+    let mut watch = Client::connect(&server.path).await;
+    watch.send(r#"{"cmd":"watch"}"#).await;
+    let mut client = Client::connect(&server.path).await;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+
+    let reply = client
+        .send(r#"{"cmd":"withdraw","prefixes":["192.0.2.0/24"],"reason":"disk full"}"#)
+        .await;
+    assert_eq!(reply["ok"]["reason"], "disk full");
+    let event = watch.recv().await["ok"].clone();
+    assert_eq!(event["type"], "withdraw");
+    assert_eq!(event["prefix"], "192.0.2.0/24");
+    assert_eq!(event["source"], "control");
+    assert_eq!(event["user"], me);
+    assert_eq!(event["reason"], "disk full");
+
+    // Leases: only the first announcement is an event.
+    for _ in 0..3 {
+        client
+            .send(r#"{"cmd":"announce_lease","prefixes":["2001:db8::/48"],"ttl_seconds":60}"#)
+            .await;
+    }
+    let reply = client.send(r#"{"cmd":"drain"}"#).await;
+    assert!(reply["ok"].get("reason").is_none());
+    let event = watch.recv().await["ok"].clone();
+    assert_eq!(event["type"], "announce");
+    assert_eq!(event["prefix"], "2001:db8::/48");
+    let event = watch.recv().await["ok"].clone();
+    assert_eq!(event["type"], "drain");
+    assert!(event.get("prefix").is_none() && event.get("reason").is_none());
+
+    for reason in ["x".repeat(257), r"two\nlines".to_string()] {
+        let reply = client
+            .send(&format!(r#"{{"cmd":"undrain","reason":"{reason}"}}"#))
+            .await;
+        assert!(error(&reply).contains("reason"));
     }
     server.stop().await;
 }

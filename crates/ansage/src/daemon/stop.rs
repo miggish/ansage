@@ -11,6 +11,7 @@ use tracing::info;
 
 use super::{Daemon, Exit, PEER_STOP_TIMEOUT, systemd::sd_notify};
 use crate::{
+    history::Source,
     peer::{SHUTDOWN_TEXT, StopRequest},
     rib::RibMsg,
 };
@@ -35,6 +36,7 @@ impl Daemon {
         let (reply, rx) = oneshot::channel();
         let drained = RibMsg::Drain {
             drained: true,
+            cause: Source::Shutdown.into(),
             reply,
         };
         if self.rib.send(drained).await.is_err() {

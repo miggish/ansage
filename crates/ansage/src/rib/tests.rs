@@ -704,6 +704,7 @@ fn own(rib: &mut Rib, announce: bool, prefixes: &[&str]) -> (OwnChange, Vec<(Sou
         ttl: None,
         announce,
         prefixes: prefixes.iter().map(|s| p(s)).collect(),
+        cause: Source::Control.into(),
         reply,
     };
     let out = run(rib, vec![msg, RibMsg::Ready { peer: 1 }]);
@@ -977,7 +978,11 @@ fn stale_routes_go_without_forwarding_state_or_retain() {
 
 fn drain(rib: &mut Rib, drained: bool) -> (DrainChange, Vec<(SourceId, PeerMsg)>) {
     let (reply, mut rx) = oneshot::channel();
-    let msg = RibMsg::Drain { drained, reply };
+    let msg = RibMsg::Drain {
+        drained,
+        cause: Source::Control.into(),
+        reply,
+    };
     let out = run(
         rib,
         vec![msg, RibMsg::Ready { peer: 1 }, RibMsg::Ready { peer: 2 }],
@@ -2174,10 +2179,15 @@ fn leases_renew_and_expire_per_prefix() {
     let first = Instant::now() + Duration::from_secs(30);
     let second = first + Duration::from_secs(10);
     let ready = |rib: &mut Rib| exports(run(rib, vec![RibMsg::Ready { peer: 1 }]), 1);
-    rib.own(true, vec![p(v4), p(v6)], Some(first));
+    rib.own(
+        true,
+        vec![p(v4), p(v6)],
+        Some(first),
+        &Source::Control.into(),
+    );
     let initial = ready(&mut rib);
     assert!(sent(&initial, v4).is_some() && sent(&initial, v6).is_some());
-    let renewed = rib.own(true, vec![p(v6)], Some(second));
+    let renewed = rib.own(true, vec![p(v6)], Some(second), &Source::Control.into());
     assert_eq!(renewed.unchanged, [p(v6)]);
     assert_eq!(rib.next_deadline(), Some(first));
     rib.expire(first);
@@ -2200,7 +2210,7 @@ fn explicit_own_changes_cancel_leases() {
     let mut rib = rib(None);
     let at = Instant::now() + Duration::from_secs(30);
     let prefixes = rib.config.announce.clone();
-    rib.own(true, prefixes.clone(), Some(at));
+    rib.own(true, prefixes.clone(), Some(at), &Source::Control.into());
     own(&mut rib, true, &["192.0.2.0/24"]);
     own(&mut rib, false, &["2001:db8:1::/48"]);
     assert_eq!(rib.next_deadline(), None);
@@ -2216,8 +2226,8 @@ fn rollback_preserves_withdrawals_and_never_extends_a_lease() {
     let deadline = now + Duration::from_secs(30);
     for elapsed in [10, 30, 40] {
         let mut rib = rib(None);
-        rib.own(false, vec![v4], None);
-        rib.own(true, vec![v6], Some(deadline));
+        rib.own(false, vec![v4], None, &Source::Control.into());
+        rib.own(true, vec![v6], Some(deadline), &Source::Control.into());
         rib.reload_own(PrefixReload::Trial, vec![], vec![v4, v6], now);
         assert!(rib.config.announce.is_empty());
         let (up, down) = rib.reload_own(
@@ -2245,11 +2255,11 @@ fn rollback_defers_to_newer_commands_and_expiry() {
     rib.reload_own(PrefixReload::Trial, vec![extra], vec![v4, v6], now);
     // A health checker repeats a withdrawal, a short lease expires,
     // and an operator claims the temporary route with a plain announce.
-    rib.own(false, vec![v4], None);
+    rib.own(false, vec![v4], None, &Source::Control.into());
     let at = now + Duration::from_secs(5);
-    rib.own(true, vec![v6], Some(at));
+    rib.own(true, vec![v6], Some(at), &Source::Control.into());
     rib.expire(at);
-    rib.own(true, vec![extra], None);
+    rib.own(true, vec![extra], None, &Source::Control.into());
     let result = rib.reload_own(PrefixReload::Rollback, vec![v4, v6], vec![extra], at);
     assert_eq!(result, (vec![], vec![]));
     assert_eq!(rib.config.announce, [extra]);
@@ -2285,8 +2295,8 @@ fn managed_prefixes_start_withdrawn_and_follow_leases() {
     assert_eq!(rib.summary().managed, [(v4, false), (v6, false)]);
 
     let at = Instant::now() + Duration::from_secs(30);
-    rib.own(true, vec![v4], Some(at));
-    rib.own(true, vec![v6], None);
+    rib.own(true, vec![v4], Some(at), &Source::Control.into());
+    rib.own(true, vec![v6], None, &Source::Control.into());
     let active = exports(run(&mut rib, vec![RibMsg::Ready { peer: 1 }]), 1);
     assert!(sent(&active, "198.51.100.0/24").is_some());
     assert!(sent(&active, "2001:db8:2::/48").is_some());
@@ -2302,7 +2312,7 @@ fn rollback_restores_a_managed_prefix_that_a_trial_made_static() {
     let deadline = now + Duration::from_secs(30);
     let mut rib = rib(None);
     rib.set_managed(vec![v4, v6]);
-    rib.own(true, vec![v6], Some(deadline));
+    rib.own(true, vec![v6], Some(deadline), &Source::Control.into());
     rib.set_managed(vec![]);
     rib.reload_own(PrefixReload::Trial, vec![v4, v6], vec![], now);
     assert!(rib.config.announce.contains(&v4));
@@ -2329,12 +2339,18 @@ fn draining_one_prefix_leaves_the_others_untouched() {
             exports(run(rib, msgs), 1)
         };
         let now = Instant::now();
-        let unknown = rib.drain_prefixes(true, vec![p(one), p("203.0.113.0/24")], now);
+        let unknown = rib.drain_prefixes(
+            true,
+            vec![p(one), p("203.0.113.0/24")],
+            now,
+            &Source::Control.into(),
+        );
         assert_eq!(unknown.unknown, [p("203.0.113.0/24")]);
         assert!(rib.drained_prefixes.is_empty());
 
         assert_eq!(
-            rib.drain_prefixes(true, vec![p(one)], now).changed,
+            rib.drain_prefixes(true, vec![p(one)], now, &Source::Control.into())
+                .changed,
             [p(one)]
         );
         let group = only_group(ready(&mut rib));
@@ -2351,9 +2367,9 @@ fn draining_one_prefix_leaves_the_others_untouched() {
         );
 
         // A health check withdraws and announces: still drained.
-        rib.own(false, vec![p(one)], None);
+        rib.own(false, vec![p(one)], None, &Source::Control.into());
         assert!(withdrawn(&ready(&mut rib), one));
-        rib.own(true, vec![p(one)], None);
+        rib.own(true, vec![p(one)], None, &Source::Control.into());
         let group = only_group(ready(&mut rib));
         assert!(
             group
@@ -2362,13 +2378,14 @@ fn draining_one_prefix_leaves_the_others_untouched() {
         );
 
         // A drain of everything adds the other prefix and ends without it.
-        rib.drain(true, now);
+        rib.drain(true, now, &Source::Control.into());
         assert_eq!(only_group(ready(&mut rib)).prefixes, [p(other)]);
-        rib.drain(false, now);
+        rib.drain(false, now, &Source::Control.into());
         assert_eq!(only_group(ready(&mut rib)).prefixes, [p(other)]);
 
         assert_eq!(
-            rib.drain_prefixes(false, vec![p(one)], now).changed,
+            rib.drain_prefixes(false, vec![p(one)], now, &Source::Control.into())
+                .changed,
             [p(one)]
         );
         let group = only_group(ready(&mut rib));
@@ -2379,8 +2396,53 @@ fn draining_one_prefix_leaves_the_others_untouched() {
                 .contains(&PathAttr::Communities(vec![GRACEFUL_SHUTDOWN]))
         );
         assert_eq!(
-            rib.drain_prefixes(false, vec![p(one)], now).unchanged,
+            rib.drain_prefixes(false, vec![p(one)], now, &Source::Control.into())
+                .unchanged,
             [p(one)]
         );
     }
+}
+
+#[test]
+fn own_prefix_changes_name_their_source() {
+    use crate::history::{Data, Filter, Item, Log};
+    let (v4, v6) = (p("192.0.2.0/24"), p("2001:db8::/32"));
+    let mut rib = rib(None);
+    let log = Log::new(100);
+    let mut cursor = log.end();
+    rib.attach_log(log.clone());
+    let now = Instant::now();
+    rib.own(true, vec![v6], Some(now), &Source::Control.into());
+    rib.expire(now);
+    rib.reload_own(PrefixReload::Trial, vec![v6], vec![v4], now);
+    rib.reload_own(PrefixReload::Rollback, vec![v4], vec![v6], now);
+    let seen: Vec<_> = log
+        .read(&mut cursor, &Filter::default())
+        .items
+        .into_iter()
+        .map(|item| match item {
+            Item::Event(e) => match e.data {
+                Data::Announce(c) => (true, e.prefix.unwrap(), c.source),
+                Data::Withdraw(c) => (false, e.prefix.unwrap(), c.source),
+                other => panic!("{other:?}"),
+            },
+            Item::Gap(_) => panic!("nothing is missing"),
+        })
+        .collect();
+    assert!(seen.contains(&(true, v4, Source::Startup)));
+    let changes: Vec<_> = seen
+        .into_iter()
+        .filter(|e| e.2 != Source::Startup)
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (true, v6, Source::Control),
+            (false, v6, Source::Lease),
+            (true, v6, Source::Reload),
+            (false, v4, Source::Reload),
+            (true, v4, Source::Rollback),
+            (false, v6, Source::Rollback),
+        ]
+    );
 }

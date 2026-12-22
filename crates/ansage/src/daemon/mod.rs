@@ -122,7 +122,9 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         Some(kernel) => Some(fib::start(kernel.into(), rib_tx.downgrade())?),
         None => None,
     };
+    let log = Log::new(history::DEFAULT_EVENTS);
     let mut table = Rib::new(RibConfig::new(&config));
+    table.attach_log(log.clone());
     if let Some(fib) = &fib {
         table.attach_fib(fib.sender());
     }
@@ -143,7 +145,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         stopped: Default::default(),
         next_id: 0,
         rib: rib_tx,
-        log: Log::new(history::DEFAULT_EVENTS),
+        log,
         fib,
         listeners,
         listen_neighbors: listen::neighbors(Vec::new()),

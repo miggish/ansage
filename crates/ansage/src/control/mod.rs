@@ -178,6 +178,7 @@ async fn serve(
     slot: OwnedSemaphorePermit,
     streams: Arc<Semaphore>,
 ) {
+    let user = stream.peer_cred().ok().map(|cred| cred.uid());
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
@@ -206,7 +207,7 @@ async fn serve(
             stream::run(&ctx, request, reader, writer).await;
             return;
         }
-        let reply = handle(&ctx, &line).await;
+        let reply = handle(&ctx, user, &line).await;
         if writer.write_all(reply.as_bytes()).await.is_err() {
             return;
         }
@@ -220,8 +221,8 @@ async fn read_line(
     reader.read_until(b'\n', line).await
 }
 
-/// Answers one request line; the reply ends with a newline.
-pub async fn handle(ctx: &Context, line: &[u8]) -> String {
+/// Answers one request line of `user`; the reply ends with a newline.
+pub async fn handle(ctx: &Context, user: Option<u32>, line: &[u8]) -> String {
     let reply = match serde_json::from_slice::<Envelope>(line) {
         Err(err) => Reply::Error(format!("bad request: {err}")),
         Ok(envelope) if envelope.v != proto::VERSION => Reply::Error(format!(
@@ -229,7 +230,7 @@ pub async fn handle(ctx: &Context, line: &[u8]) -> String {
             envelope.v,
             proto::VERSION
         )),
-        Ok(envelope) => match answer(ctx, envelope.request).await {
+        Ok(envelope) => match answer::answer_user(ctx, user, envelope.request).await {
             Ok(value) => Reply::Ok(value),
             Err(err) => Reply::Error(err),
         },

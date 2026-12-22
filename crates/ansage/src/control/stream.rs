@@ -76,7 +76,7 @@ async fn stream(
             let mut lines = String::new();
             for item in &batch.items {
                 let value = match item {
-                    Item::Event(event) => json(EventJson::new(event, &names)),
+                    Item::Event(event) => json(EventJson::new(event, &names, true)),
                     Item::Gap(gap) => json(GapJson { gap: *gap }),
                 };
                 lines.push_str(&encode(&value.map_or_else(Reply::Error, Reply::Ok)));

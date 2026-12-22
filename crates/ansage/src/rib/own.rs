@@ -13,6 +13,8 @@ use ansage_bgp::wire::PathAttr;
 use ansage_bgp::wire::Prefix;
 use tracing::info;
 
+use crate::history::{Cause, Data, Source};
+
 use super::{
     PrefixReload, Rib,
     msg::{DrainChange, OwnChange, PrefixDrain},
@@ -23,6 +25,14 @@ pub(super) enum Prior {
     Withdrawn,
     Announced,
     Leased(Instant),
+}
+
+fn drain_data(drained: bool, cause: &Cause) -> Data {
+    if drained {
+        Data::Drain(cause.clone())
+    } else {
+        Data::Undrain(cause.clone())
+    }
 }
 
 impl Rib {
@@ -62,7 +72,9 @@ impl Rib {
                     Prior::Leased(at) if at > now => (true, Some(at)),
                     Prior::Withdrawn | Prior::Leased(_) => (false, None),
                 };
-                let changed = self.own(active, vec![prefix], deadline).changed;
+                let changed = self
+                    .own(active, vec![prefix], deadline, &Source::Rollback.into())
+                    .changed;
                 if active {
                     up.extend(changed);
                 } else {
@@ -87,8 +99,9 @@ impl Rib {
                 saved.insert(prefix, prior);
             }
         }
-        let up = self.own(true, announce, None).changed;
-        let down = self.own(false, withdraw, None).changed;
+        let cause = Source::Reload.into();
+        let up = self.own(true, announce, None, &cause).changed;
+        let down = self.own(false, withdraw, None, &cause).changed;
         self.prior_own = saved;
         (up, down)
     }
@@ -96,7 +109,7 @@ impl Rib {
     /// Starts or ends a drain: our own routes are inserted again with the
     /// drain attributes (or without), and the usual dirty tracking sends
     /// them to every peer.
-    pub(super) fn drain(&mut self, drained: bool, now: Instant) -> DrainChange {
+    pub(super) fn drain(&mut self, drained: bool, now: Instant, cause: &Cause) -> DrainChange {
         if drained == self.drained.is_some() {
             return DrainChange {
                 changed: false,
@@ -104,6 +117,7 @@ impl Rib {
             };
         }
         self.drained = drained.then_some(now);
+        self.log.record(None, None, drain_data(drained, cause));
         for prefix in self.config.announce.clone() {
             self.insert_own(prefix);
         }
@@ -133,6 +147,7 @@ impl Rib {
         drained: bool,
         prefixes: Vec<Prefix>,
         now: Instant,
+        cause: &Cause,
     ) -> PrefixDrain {
         let mut change = PrefixDrain::default();
         if drained {
@@ -158,6 +173,8 @@ impl Rib {
             } else {
                 self.drained_prefixes.remove(&prefix);
             }
+            self.log
+                .record(Some(prefix), None, drain_data(drained, cause));
             // During a drain of everything the route already goes out drained.
             if self.drained.is_none() && self.config.announce.contains(&prefix) {
                 self.insert_own(prefix);
@@ -177,6 +194,7 @@ impl Rib {
         announce: bool,
         prefixes: Vec<Prefix>,
         deadline: Option<Instant>,
+        cause: &Cause,
     ) -> OwnChange {
         let mut change = OwnChange::default();
         for prefix in prefixes {
@@ -196,6 +214,13 @@ impl Rib {
                 }
                 continue;
             }
+            // Before the changes to routes and exports it causes.
+            let data = if announce {
+                Data::Announce(cause.clone())
+            } else {
+                Data::Withdraw(cause.clone())
+            };
+            self.log.record(Some(prefix), None, data);
             if announce {
                 self.insert_own(prefix);
                 self.config.announce.push(prefix);

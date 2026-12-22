@@ -112,21 +112,26 @@ $ ansage watch
 ansage 0.7.1, AS 64500, 1 of 2 neighbors established
 2026-12-22 14:03:22Z  neighbor  10.0.0.1  Idle: notification received: cease (6/2) "maintenance"
 2026-12-22 14:05:10Z  neighbor  10.0.0.1  Established
+2026-12-22 14:06:31Z  withdraw  192.0.2.0/24  by control, user 1000: disk full
 ```
 
 | Type | Recorded when |
 |---|---|
-| `neighbor` | a session comes up or goes down, or cannot be opened, with the reason. A neighbor that keeps failing the same way is recorded once |
+| `neighbor` | a session comes up or goes down, or cannot be opened, with the reason. A neighbor that keeps failing the same way is recorded once. Also `ansage peer ... disable`, `enable` and `reset` |
+| `announce`, `withdraw` | one of our own prefixes is announced or withdrawn. Renewing a lease is not recorded |
+| `drain`, `undrain` | a drain of one prefix or of all of them begins or ends |
 
 Times are UTC. With `--json` every line is one event and the first line, with the neighbor
-count, is left out. `seq` counts up from 1 at every start.
+count, is left out. For changes to our own prefixes, `source` says what made them: `startup`,
+`control` (a command), `reload`, `rollback`, `lease` (it ran out) or `shutdown` (`drain_time`).
+Commands also have the Unix user ID that sent them in `user`; with `sudo` that is 0. `seq` counts up from 1 at every start.
 
 A client that reads too slowly loses events and gets `-- 120 events missing --` in their
 place (`{"gap":120}` with `--json`). At most 8 clients can watch at the same time.
 
 ## Own prefixes
 
-### `ansage announce PREFIX... [--ttl SECONDS]`, `ansage withdraw PREFIX...`
+### `ansage announce PREFIX... [--ttl SECONDS] [--reason TEXT]`, `ansage withdraw PREFIX... [--reason TEXT]`
 
 Use `--ttl 30s` or `--ttl 30` to set or renew a [lease](/docs/guides/health-checks#withdraw-if-the-checker-stops)
 for every supplied prefix. The duration must be a positive whole number of
@@ -142,13 +147,16 @@ Announced: 192.0.2.0/24
 Own prefixes now: 2001:db8:1::/48, 192.0.2.0/24
 ```
 
+`--reason` is recorded with the change and shown by [`ansage watch`](#watch): one line of at
+most 256 bytes. Neighbors never see it.
+
 Without a lease, runtime changes last until restart. A reload with unchanged prefixes
 keeps them. Prefixes are parsed strictly: `10.0.0.1/8` is refused (`host bits set, did you mean
 10.0.0.0/8?`). See [Health checks](/docs/guides/health-checks).
 
 ## Drain
 
-### `ansage drain [PREFIX...] [--wait SECONDS]`, `ansage undrain [PREFIX...]`
+### `ansage drain [PREFIX...] [--wait SECONDS] [--reason TEXT]`, `ansage undrain [PREFIX...] [--reason TEXT]`
 
 ```txt
 $ ansage drain
@@ -160,7 +168,7 @@ Drain ended: our routes go out as usual
 With prefixes, only those are drained or undrained. `ansage undrain` without a prefix leaves
 prefixes drained on their own as they are.
 
-`--wait` returns only once the drain is that many seconds old (an earlier drain counts). See
+`--reason` works as for `announce`. `--wait` returns only once the drain is that many seconds old (an earlier drain counts). See
 [Drain a site](/docs/guides/drain).
 
 ## Neighbors

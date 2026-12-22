@@ -23,7 +23,7 @@ function type(rust, omitNull = false) {
     if (rust.startsWith("Option<")) return type(rust.slice(7, -1)) + (omitNull ? "" : " | null");
     if (rust.startsWith("Vec<")) return `Array<${type(rust.slice(4, -1))}>`;
     if (/^(u8|u16|u32|u64|usize|Timestamp|SourceId)$/.test(rust)) return "number";
-    if (/^(String|&'static str|Ipv[46]Addr|SocketAddr|State|ImportPolicy|ExportPolicy|NeighborRole|Family|Prefix|Kind)$/.test(rust)) return "string";
+    if (/^(String|&'static str|Ipv[46]Addr|SocketAddr|State|ImportPolicy|ExportPolicy|NeighborRole|Family|Prefix|Kind|Source|PeerAction)$/.test(rust)) return "string";
     if (rust === "bool") return "boolean";
     if (rust === "serde_json::Value") return "unknown";
     if (!structs.has(rust)) throw Error("Unsupported Rust type " + rust);
