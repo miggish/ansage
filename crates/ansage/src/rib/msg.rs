@@ -94,6 +94,8 @@ pub enum RibMsg {
         mode: PrefixReload,
         announce: Vec<Prefix>,
         withdraw: Vec<Prefix>,
+        /// Every health-managed prefix of the new config.
+        managed: Vec<Prefix>,
         reply: oneshot::Sender<(Vec<Prefix>, Vec<Prefix>)>,
     },
     ConfirmOwn,
@@ -103,6 +105,12 @@ pub enum RibMsg {
     Drain {
         drained: bool,
         reply: oneshot::Sender<DrainChange>,
+    },
+    /// The same for single prefixes, next to a drain of everything.
+    DrainPrefixes {
+        drained: bool,
+        prefixes: Vec<Prefix>,
+        reply: oneshot::Sender<PrefixDrain>,
     },
     /// The FIB task can take another batch.
     FibReady,
@@ -120,6 +128,16 @@ pub struct DrainChange {
     pub changed: bool,
     /// When the current drain began; None when not drained.
     pub since: Option<Instant>,
+}
+
+/// What draining or undraining single prefixes did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrefixDrain {
+    pub changed: Vec<Prefix>,
+    /// Already in that state.
+    pub unchanged: Vec<Prefix>,
+    /// Never one of our own prefixes. If there are any, nothing changed.
+    pub unknown: Vec<Prefix>,
 }
 
 /// What a runtime announce or withdraw did.
@@ -190,6 +208,8 @@ pub struct Announce {
 pub struct RibConfig {
     pub local_asn: u32,
     pub announce: Vec<Prefix>,
+    /// Health-managed prefixes, announced or not.
+    pub managed: Vec<Prefix>,
     pub max_prefix_restart: Duration,
     pub peers: HashMap<SourceId, PeerSettings>,
     /// Families installed into the kernel (`[ipv4, ipv6]`) once a FIB task
@@ -202,6 +222,7 @@ impl RibConfig {
         Self {
             local_asn: config.asn,
             announce: config.announce.clone(),
+            managed: config.announce_managed.clone(),
             max_prefix_restart: Duration::from_secs(config.max_prefix_restart),
             // Neighbors in config order, starting at 1 (0 is our own
             // prefixes); the daemon numbers its peer tasks the same way.
@@ -296,10 +317,14 @@ pub struct RibSummary {
     /// Our own prefixes.
     pub own: Vec<Prefix>,
     pub leases: Vec<(Prefix, Instant)>,
+    /// Health-managed prefixes and whether each is announced.
+    pub managed: Vec<(Prefix, bool)>,
     /// Peers with a session, by ID.
     pub peers: Vec<PeerRibStatus>,
     /// Since when we are drained (RFC 8326), if we are.
     pub drained: Option<Instant>,
+    /// Prefixes drained on their own, and since when.
+    pub drained_prefixes: Vec<(Prefix, Instant)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

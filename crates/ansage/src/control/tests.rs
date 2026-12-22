@@ -50,6 +50,7 @@ fn context() -> (Arc<Context>, mpsc::Sender<RibMsg>, Vec<status::Reporter>) {
     let rib = Rib::new(RibConfig {
         local_asn: 64500,
         announce: vec!["192.0.2.0/24".parse().unwrap()],
+        managed: Vec::new(),
         max_prefix_restart: Duration::from_secs(300),
         peers: HashMap::from([(1, PeerSettings::default()), (2, PeerSettings::default())]),
         install_families: [false, false],
@@ -189,6 +190,7 @@ async fn summary_peers_and_rib() {
     assert_eq!(ok["asn"], 64500);
     assert_eq!(ok["router_id"], "203.0.113.1");
     assert!(ok.get("leases").is_none());
+    assert!(ok.get("managed").is_none());
     assert_eq!(ok["announce"], serde_json::json!(["192.0.2.0/24"]));
     assert_eq!(ok["rib"]["prefixes_ipv4"], 1);
     assert_eq!(ok["peers"][0]["address"], "10.0.0.1:179");
@@ -671,6 +673,40 @@ async fn lease_requires_positive_seconds_and_expires() {
     })
     .await
     .unwrap();
+    drop(client);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn single_prefixes_drain_next_to_the_whole_daemon() {
+    let server = start("drain-prefix").await;
+    let mut client = Client::connect(&server.path).await;
+    let reply = client
+        .send(r#"{"cmd":"drain_prefixes","prefixes":["198.51.100.0/24"]}"#)
+        .await;
+    assert!(reply["error"].as_str().unwrap().contains("198.51.100.0/24"));
+    let reply = client
+        .send(r#"{"cmd":"drain_prefixes","prefixes":[]}"#)
+        .await;
+    assert!(reply["error"].is_string());
+    let summary = client.send(r#"{"cmd":"summary"}"#).await;
+    assert!(summary["ok"].get("drained_prefixes").is_none());
+
+    let reply = client
+        .send(r#"{"cmd":"drain_prefixes","prefixes":["192.0.2.0/24"]}"#)
+        .await;
+    assert_eq!(reply["ok"]["changed"], serde_json::json!(["192.0.2.0/24"]));
+    assert!(reply["ok"]["drained"].is_null());
+    let summary = client.send(r#"{"cmd":"summary"}"#).await;
+    let drained = &summary["ok"]["drained_prefixes"][0];
+    assert_eq!(drained["prefix"], "192.0.2.0/24");
+    assert!(drained["since"].is_u64());
+    assert!(summary["ok"]["drained"].is_null());
+
+    let reply = client
+        .send(r#"{"cmd":"undrain_prefixes","prefixes":["192.0.2.0/24"]}"#)
+        .await;
+    assert_eq!(reply["ok"]["drained_prefixes"], serde_json::json!([]));
     drop(client);
     server.stop().await;
 }

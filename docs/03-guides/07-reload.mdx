@@ -25,6 +25,7 @@ A reload re-reads the file and applies only what changed:
 | new `import`, `export`, `default_route`, or a changed filter it uses | applied to the running session, see below |
 | new `description` or `install` | nothing on the wire |
 | own prefixes | follow the difference between the old and the new file |
+| prefix added or moved to `announce_managed` | keeps its state, announced or withdrawn |
 
 Because own prefixes follow the difference, a prefix withdrawn at runtime stays withdrawn.
 
@@ -107,8 +108,8 @@ manually, stop the service, restore and validate a known-good file with
 service and check the routes.
 
 Restart recovery covers configuration only. Like any restart, it discards
-runtime withdrawals and leases. Keep health-managed prefixes out of the
-static list if they must start withdrawn.
+runtime withdrawals and leases. Put prefixes that must start withdrawn in
+[`announce_managed`](/docs/guides/health-checks#health-managed-prefixes).
 
 ## Health checks during a timed reload
 

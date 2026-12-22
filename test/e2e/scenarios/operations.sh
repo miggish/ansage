@@ -730,3 +730,112 @@ scn_O17() {
     wait_until 20 prefix_present "$p"
     on srv-c ansage reload --status --json | jq -e '.recovery == "enabled" and .outcome == "startup"' >/dev/null
 }
+
+# Waits until srv-c's metrics have exactly this line.
+metric_is() { wait_until 5 eval 'o10_scrape | grep -Fxq '"'$1'" || fail "metric missing: $1"; }
+
+# "PREFIX=true/false" per health-managed prefix in srv-c's summary.
+managed_states() {
+    ansage_show srv-c summary | jq -r '[.managed[]? | "\(.prefix)=\(.announced)"] | join(" ")'
+}
+
+scenario O18 default - "health-managed prefixes: start withdrawn, lease and announce activate, reload and rollback keep state"
+scn_O18() {
+    local v4=198.18.0.0/24 v6=2001:db8:3::/48 out
+    local base='"198.51.100.0/24", "2001:db8:2::/48"'
+    local managed='metrics_listen = "127.0.0.1:9179"
+announce_managed = ["198.18.0.0/24", "2001:db8:3::/48"]'
+    allow_flap srv-c
+    trap 'srv_c_use ansage.toml' EXIT
+    srv_c_conf o18 top="$managed"
+    srv_c_use gen-o18.toml
+    wait_until 15 prefix_present 198.51.100.0/24
+    prefix_absent "$v4" && prefix_absent "$v6" || fail "managed prefix announced at startup"
+    [ "$(managed_states)" = "$v4=false $v6=false" ] || fail "startup state: $(managed_states)"
+    metric_is 'ansage_managed_prefixes{state="announced"} 0'
+    metric_is 'ansage_managed_prefixes{state="withdrawn"} 2'
+
+    on srv-c ansage announce "$v4" --ttl 5s
+    on srv-c ansage announce "$v6"
+    wait_until 5 prefix_present "$v4"
+    wait_until 5 prefix_present "$v6"
+    wait_until 10 prefix_absent "$v4" || fail "lease of a managed prefix did not expire"
+    prefix_present "$v6" || fail "IPv4 expiry withdrew IPv6"
+    [ "$(managed_states)" = "$v4=false $v6=true" ] || fail "after expiry: $(managed_states)"
+    metric_is 'ansage_managed_prefixes{state="announced"} 1'
+    metric_is 'ansage_managed_prefixes{state="withdrawn"} 1'
+
+    # A trial makes both static; rolling back restores what was up before.
+    srv_c_conf o18 announce="$base, \"$v4\", \"$v6\"" top='metrics_listen = "127.0.0.1:9179"'
+    on srv-c ansage reload --confirm-within 30s
+    wait_until 5 prefix_present "$v4"
+    on srv-c ansage rollback
+    wait_until 5 prefix_absent "$v4" || fail "rollback left a managed prefix announced"
+    prefix_present "$v6" || fail "rollback withdrew an active managed prefix"
+
+    # Static to managed keeps the route up, a restart starts it withdrawn.
+    on srv-c ansage reload
+    wait_until 5 prefix_present "$v4"
+    srv_c_conf o18 top="$managed"
+    out=$(on srv-c ansage reload --dry-run --json)
+    jq -e '(.managed | length == 2) and .announce == [] and .withdraw == []' <<<"$out" >/dev/null ||
+        fail "preview: $out"
+    on srv-c ansage reload
+    sleep 1
+    prefix_present "$v4" && prefix_present "$v6" || fail "moving to managed withdrew a live route"
+    srv_c_conf o18 announce="$base, \"$v4\"" top="$managed"
+    if on srv-c ansage reload; then fail "prefix in both lists accepted"; fi
+    srv_c_conf o18 top="$managed"
+    compose restart -t 5 srv-c
+    wait_until 20 prefix_absent "$v4" || fail "managed prefix announced after a restart"
+    prefix_absent "$v6" || fail "managed IPv6 prefix announced after a restart"
+}
+
+# Communities of srv-c's route for PREFIX: r1 (FRR), then r2 (BIRD).
+drain_marks() {
+    local r2
+    r2=$(bird r2 show route "$1" protocol srv_c all) || return 1
+    printf '%s ' "$(r1_community "$1" 10.201.0.10)"
+    if grep -Fq '(65535,0)' <<<"$r2"; then echo drained; else echo none; fi
+}
+
+scenario O19 default - "drain of single prefixes: the others stay as they are, dual-stack, health checks and overlap"
+scn_O19() {
+    local v4=198.51.100.0/24 v6=2001:db8:2::/48 est
+    local on="graceful-shutdown drained" off="none none"
+    allow_flap srv-c
+    trap 'srv_c_use ansage.toml' EXIT
+    srv_c_conf o19 top='metrics_listen = "127.0.0.1:9179"'
+    srv_c_use gen-o19.toml
+    wait_until 15 prefix_present "$v4"
+    wait_until 15 prefix_present "$v6"
+    metric_is 'ansage_drained_prefixes 0'
+    est=$(ansage_show srv-c peers | jq 'map(.counters.established) | add')
+    if on srv-c ansage drain 203.0.113.0/24; then fail "foreign prefix drained"; fi
+
+    on srv-c ansage drain "$v4" --wait 1
+    wait_until 5 eval '[ "$(drain_marks '"$v4"')" = "'"$on"'" ]' || fail "$v4: $(drain_marks "$v4")"
+    [ "$(drain_marks "$v6")" = "$off" ] || fail "$v6 drained too: $(drain_marks "$v6")"
+    metric_is 'ansage_drained_prefixes 1'
+    metric_is 'ansage_drained 0'
+    on srv-c ansage announce "$v4"
+    on srv-c ansage reload
+    [ "$(drain_marks "$v4")" = "$on" ] || fail "announce or reload ended the drain"
+    on srv-c ansage show summary | grep -q "^Drained: $v4 for " || fail "show summary has no drain line"
+
+    # A drain of everything ends without touching the single drain.
+    on srv-c ansage drain
+    wait_until 5 eval '[ "$(drain_marks '"$v6"')" = "'"$on"'" ]' || fail "$v6 not drained with everything"
+    on srv-c ansage undrain
+    wait_until 5 eval '[ "$(drain_marks '"$v6"')" = "'"$off"'" ]' || fail "$v6 still drained"
+    [ "$(drain_marks "$v4")" = "$on" ] || fail "undrain ended the drain of $v4"
+
+    on srv-c ansage undrain "$v4"
+    on srv-c ansage drain "$v6"
+    wait_until 5 eval '[ "$(drain_marks '"$v6"')" = "'"$on"'" ]' || fail "$v6: $(drain_marks "$v6")"
+    wait_until 5 eval '[ "$(drain_marks '"$v4"')" = "'"$off"'" ]' || fail "$v4 still drained"
+    on srv-c ansage undrain "$v6"
+    wait_until 5 eval '[ "$(drain_marks '"$v6"')" = "'"$off"'" ]' || fail "$v6 still drained at the end"
+    metric_is 'ansage_drained_prefixes 0'
+    [ "$(ansage_show srv-c peers | jq 'map(.counters.established) | add')" = "$est" ] || fail "a session flapped"
+}

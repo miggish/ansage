@@ -39,6 +39,11 @@ in announcement order. Each entry has a `prefix` and `remaining_seconds`
 rounded up to the next whole second. The field is omitted when no leases
 are active. Older daemons also omit it.
 
+With `announce_managed` in the config, `managed` lists each of those prefixes as
+`prefix` and `announced`. While prefixes are drained on their own, `drained_prefixes`
+lists each `prefix` and the time its drain started in `since`. Both fields are omitted
+when empty.
+
 ```json title="/api/summary"
 {
   "version": "0.6.0",

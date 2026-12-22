@@ -37,7 +37,7 @@ pub use table::{LOCAL, SourceId};
 pub use trace::{TestQuery, TestRoute, Trace};
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     net::{IpAddr, Ipv4Addr},
     time::{Duration, Instant},
 };
@@ -143,14 +143,16 @@ pub struct Rib {
     /// Since when our own routes carry GRACEFUL_SHUTDOWN; runtime state
     /// only (a restart starts undrained, a reload keeps it).
     drained: Option<Instant>,
+    /// The same for single prefixes; kept while a prefix is withdrawn.
+    drained_prefixes: BTreeMap<Prefix, Instant>,
     leases: HashMap<Prefix, Instant>,
     prior_own: HashMap<Prefix, own::Prior>,
     fib: Option<FibOut>,
     /// Next hops the kernel cannot reach, as the FIB task reported them.
     unreachable: HashSet<Gateway>,
-    /// Every prefix that was one of our own since the start: never
-    /// installed, also after a runtime withdraw (a withdrawn anycast prefix
-    /// must not be routed to another site).
+    /// Every prefix that was one of our own or health-managed since the
+    /// start: never installed, also before activation or after a withdraw (a
+    /// withdrawn anycast prefix must not be routed to another site).
     protected: HashSet<Prefix>,
 }
 
@@ -168,6 +170,7 @@ impl Rib {
             peers: HashMap::new(),
             stale: HashMap::new(),
             drained: None,
+            drained_prefixes: BTreeMap::new(),
             leases: HashMap::new(),
             prior_own: HashMap::new(),
             fib: None,
@@ -178,6 +181,7 @@ impl Rib {
         for prefix in rib.config.announce.clone() {
             rib.insert_own(prefix);
         }
+        rib.protected.extend(rib.config.managed.iter().copied());
         rib
     }
 
@@ -265,14 +269,24 @@ impl Rib {
                 mode,
                 announce,
                 withdraw,
+                managed,
                 reply,
             } => {
+                self.set_managed(managed);
                 let changes = self.reload_own(mode, announce, withdraw, Instant::now());
                 let _ = reply.send(changes);
             }
             RibMsg::ConfirmOwn => self.prior_own.clear(),
             RibMsg::Drain { drained, reply } => {
                 let change = self.drain(drained, Instant::now());
+                let _ = reply.send(change);
+            }
+            RibMsg::DrainPrefixes {
+                drained,
+                prefixes,
+                reply,
+            } => {
+                let change = self.drain_prefixes(drained, prefixes, Instant::now());
                 let _ = reply.send(change);
             }
             RibMsg::FibReady => {

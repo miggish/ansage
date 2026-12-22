@@ -35,11 +35,38 @@ pub fn summary(v: &Value) -> String {
             text(&lease["remaining_seconds"])
         );
     }
+    let managed = list(&v["managed"]);
+    if !managed.is_empty() {
+        let waiting: Vec<Value> = managed
+            .iter()
+            .filter(|m| m["announced"] != true)
+            .map(|m| m["prefix"].clone())
+            .collect();
+        let _ = writeln!(
+            out,
+            "Health-managed: {} of {} announced{}",
+            managed.len() - waiting.len(),
+            managed.len(),
+            if waiting.is_empty() {
+                String::new()
+            } else {
+                format!(", withdrawn: {}", announce(&waiting))
+            }
+        );
+    }
     if !v["drained"].is_null() {
         let _ = writeln!(
             out,
             "Drained for {}: our routes carry GRACEFUL_SHUTDOWN (ansage undrain ends it)",
             ago(now, &v["drained"])
+        );
+    }
+    for drain in list(&v["drained_prefixes"]) {
+        let prefix = text(&drain["prefix"]);
+        let _ = writeln!(
+            out,
+            "Drained: {prefix} for {} (ansage undrain {prefix} ends it)",
+            ago(now, &drain["since"])
         );
     }
 

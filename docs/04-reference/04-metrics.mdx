@@ -13,7 +13,9 @@ carry `neighbor` (address:port) and mostly `asn`.
 | `ansage_info` | gauge | `version`, `asn`, `router_id` | always 1 |
 | `ansage_start_time_seconds` | gauge | | when ansage started, unix time |
 | `ansage_own_prefixes` | gauge | | own prefixes announced to neighbors |
+| `ansage_managed_prefixes` | gauge | `state` | prefixes in `announce_managed`: `announced` or `withdrawn` |
 | `ansage_drained` | gauge | | 1 while drained (`ansage drain`, `drain_time`) |
+| `ansage_drained_prefixes` | gauge | | prefixes drained on their own (`ansage drain PREFIX`) |
 | `ansage_rib_up` | gauge | | 1 if the RIB answered this scrape |
 | `ansage_rib_prefixes` | gauge | `family` | prefixes in the RIB |
 | `ansage_rib_attribute_sets` | gauge | | distinct path attribute sets in the RIB |

@@ -44,6 +44,7 @@ fn rib(limit_v4: Option<u32>) -> Rib {
     Rib::new(RibConfig {
         local_asn: LOCAL_ASN,
         announce: vec![p("192.0.2.0/24"), p("2001:db8:1::/48")],
+        managed: Vec::new(),
         max_prefix_restart: Duration::from_secs(300),
         peers,
         install_families: [true, true],
@@ -442,6 +443,7 @@ fn import_none_stores_nothing() {
     let mut config = RibConfig {
         local_asn: LOCAL_ASN,
         announce: vec![p("192.0.2.0/24")],
+        managed: Vec::new(),
         max_prefix_restart: Duration::from_secs(300),
         peers: HashMap::new(),
         install_families: [false, false],
@@ -1259,6 +1261,27 @@ fn own_prefixes_stay_out_of_the_kernel_after_a_runtime_withdraw() {
     own(&mut rib, false, &["192.0.2.0/24"]);
     assert_eq!(rib.best_route(&p("192.0.2.0/24")).unwrap().0, 1);
     assert_eq!(fib_batch(&mut rib, &rx), [(p("192.0.2.0/24"), None)]);
+}
+
+#[test]
+fn managed_prefixes_stay_out_of_the_kernel_before_activation() {
+    let (mut rib, rx) = rib_with_fib();
+    let (v4, added) = ("203.0.113.0/24", "198.51.100.0/24");
+    rib.set_managed(vec![p(v4)]);
+    let (up1, _rx1) = up(1, 64501);
+    let learned = RibMsg::Update {
+        peer: 1,
+        update: learned(&[64501], &[v4, added]),
+    };
+    run(&mut rib, vec![up1, learned]);
+    let mut batch = fib_batch(&mut rib, &rx);
+    batch.retain(|(_, hop)| hop.is_some());
+    assert_eq!(batch, [(p(added), hop("127.0.0.2"))]);
+
+    // A reload that adds an already installed prefix removes it again.
+    rib.set_managed(vec![p(v4), p(added)]);
+    run(&mut rib, vec![RibMsg::FibReady]);
+    assert_eq!(fib_batch(&mut rib, &rx), [(p(added), None)]);
 }
 
 #[test]
@@ -2243,4 +2266,121 @@ fn confirming_a_trial_discards_saved_prefix_state() {
     run(&mut rib, vec![RibMsg::ConfirmOwn]);
     assert!(rib.prior_own.is_empty());
     assert!(!rib.config.announce.contains(&v4));
+}
+
+#[test]
+fn managed_prefixes_start_withdrawn_and_follow_leases() {
+    let (v4, v6) = (p("198.51.100.0/24"), p("2001:db8:2::/48"));
+    let mut rib = rib(None);
+    let config = RibConfig {
+        managed: vec![v4, v6],
+        ..rib.config.clone()
+    };
+    rib = Rib::new(config);
+    let (msg, _rx) = up(1, 64501);
+    let initial = exports(run(&mut rib, vec![msg]), 1);
+    assert!(sent(&initial, "192.0.2.0/24").is_some());
+    assert!(sent(&initial, "198.51.100.0/24").is_none());
+    assert!(sent(&initial, "2001:db8:2::/48").is_none());
+    assert_eq!(rib.summary().managed, [(v4, false), (v6, false)]);
+
+    let at = Instant::now() + Duration::from_secs(30);
+    rib.own(true, vec![v4], Some(at));
+    rib.own(true, vec![v6], None);
+    let active = exports(run(&mut rib, vec![RibMsg::Ready { peer: 1 }]), 1);
+    assert!(sent(&active, "198.51.100.0/24").is_some());
+    assert!(sent(&active, "2001:db8:2::/48").is_some());
+    assert_eq!(rib.summary().managed, [(v4, true), (v6, true)]);
+    rib.expire(at);
+    assert_eq!(rib.summary().managed, [(v4, false), (v6, true)]);
+}
+
+#[test]
+fn rollback_restores_a_managed_prefix_that_a_trial_made_static() {
+    let (v4, v6) = (p("198.51.100.0/24"), p("2001:db8:2::/48"));
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(30);
+    let mut rib = rib(None);
+    rib.set_managed(vec![v4, v6]);
+    rib.own(true, vec![v6], Some(deadline));
+    rib.set_managed(vec![]);
+    rib.reload_own(PrefixReload::Trial, vec![v4, v6], vec![], now);
+    assert!(rib.config.announce.contains(&v4));
+    assert_eq!(rib.next_deadline(), None);
+
+    // The way back names neither prefix: both are only managed again.
+    rib.set_managed(vec![v4, v6]);
+    let (up, down) = rib.reload_own(PrefixReload::Rollback, vec![], vec![], now);
+    assert_eq!((up, down), (vec![], vec![v4]));
+    assert_eq!(rib.summary().managed, [(v4, false), (v6, true)]);
+    assert_eq!(rib.next_deadline(), Some(deadline));
+    assert!(rib.prior_own.is_empty());
+}
+
+#[test]
+fn draining_one_prefix_leaves_the_others_untouched() {
+    for (one, other) in [
+        ("192.0.2.0/24", "2001:db8:1::/48"),
+        ("2001:db8:1::/48", "192.0.2.0/24"),
+    ] {
+        let (mut rib, _rx) = rib_for_drain();
+        let ready = |rib: &mut Rib| {
+            let msgs = [1, 2].map(|peer| RibMsg::Ready { peer }).into();
+            exports(run(rib, msgs), 1)
+        };
+        let now = Instant::now();
+        let unknown = rib.drain_prefixes(true, vec![p(one), p("203.0.113.0/24")], now);
+        assert_eq!(unknown.unknown, [p("203.0.113.0/24")]);
+        assert!(rib.drained_prefixes.is_empty());
+
+        assert_eq!(
+            rib.drain_prefixes(true, vec![p(one)], now).changed,
+            [p(one)]
+        );
+        let group = only_group(ready(&mut rib));
+        assert_eq!(group.prefixes, [p(one)], "{other} is not sent again");
+        assert!(
+            group
+                .attrs
+                .contains(&PathAttr::Communities(vec![GRACEFUL_SHUTDOWN]))
+        );
+        assert!(
+            group
+                .attrs
+                .contains(&PathAttr::AsPath(AsPath::sequence([LOCAL_ASN; 3])))
+        );
+
+        // A health check withdraws and announces: still drained.
+        rib.own(false, vec![p(one)], None);
+        assert!(withdrawn(&ready(&mut rib), one));
+        rib.own(true, vec![p(one)], None);
+        let group = only_group(ready(&mut rib));
+        assert!(
+            group
+                .attrs
+                .contains(&PathAttr::Communities(vec![GRACEFUL_SHUTDOWN]))
+        );
+
+        // A drain of everything adds the other prefix and ends without it.
+        rib.drain(true, now);
+        assert_eq!(only_group(ready(&mut rib)).prefixes, [p(other)]);
+        rib.drain(false, now);
+        assert_eq!(only_group(ready(&mut rib)).prefixes, [p(other)]);
+
+        assert_eq!(
+            rib.drain_prefixes(false, vec![p(one)], now).changed,
+            [p(one)]
+        );
+        let group = only_group(ready(&mut rib));
+        assert_eq!(group.prefixes, [p(one)]);
+        assert!(
+            !group
+                .attrs
+                .contains(&PathAttr::Communities(vec![GRACEFUL_SHUTDOWN]))
+        );
+        assert_eq!(
+            rib.drain_prefixes(false, vec![p(one)], now).unchanged,
+            [p(one)]
+        );
+    }
 }
