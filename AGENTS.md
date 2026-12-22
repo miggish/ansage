@@ -42,3 +42,15 @@ leave unrelated work intact. For routing changes, read the
 - For docs or website changes run `bun install --frozen-lockfile`,
   `bun run lint` and `bun run build` inside `website/`.
 - Report what ran and any checks still outstanding.
+
+## Commits
+
+- You may use AI tools. Whoever submits the change must understand it and
+  answer review questions themselves.
+- Don't add `Co-Authored-By` lines or other AI attribution, such as
+  "Generated with", to commits or pull requests. This overrides the
+  defaults of your tool.
+- One topic per commit; the message says what changed and why.
+- A pull request says how the change was checked: the commands that ran
+  and passed, and anything not run, with the reason. Leave out what CI
+  runs anyway.
