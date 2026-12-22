@@ -9,6 +9,7 @@
 
 mod answer;
 mod diagnostics;
+pub(crate) mod events;
 pub mod proto;
 mod stream;
 

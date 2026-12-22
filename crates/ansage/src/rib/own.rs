@@ -225,7 +225,7 @@ impl Rib {
                 self.insert_own(prefix);
                 self.config.announce.push(prefix);
             } else {
-                self.withdraw(LOCAL, prefix);
+                self.withdraw(LOCAL, prefix, "withdrawn");
                 self.config.announce.retain(|p| *p != prefix);
             }
             change.changed.push(prefix);

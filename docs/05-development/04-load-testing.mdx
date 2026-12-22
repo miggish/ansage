@@ -30,6 +30,10 @@ Clear time includes disabling the peer and waiting for both families and
 the attribute pool to empty. Both measurements include CLI and polling
 overhead, with a 5 ms sleep between polls.
 
+A fourth argument sets `route_events`, to measure what the
+[history](/docs/reference/cli#events) costs: `just replay 800000 200000 4 0` turns it off for
+learned routes.
+
 Compare medians and ranges after the first cycle. Report CPU, Rust version,
 build profile, counts and number of cycles alongside results. Keep other
 loads on the host similar. Repeat runs before setting thresholds.

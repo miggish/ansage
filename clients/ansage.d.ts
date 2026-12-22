@@ -40,6 +40,7 @@ export interface Plan {
     max_prefix_restart: number | null;
     drain_time: number | null;
     kernel: Kernel | null;
+    history?: History;
 }
 
 export interface DoctorReport {
@@ -64,6 +65,13 @@ export interface ReloadStatus {
     managed_prefixes?: Array<string>;
 }
 
+export interface HistoryReply {
+    started: number;
+    now: number;
+    more: boolean;
+    events: Array<(EventJson | GapJson)>;
+}
+
 export interface EventJson {
     seq: number;
     at: number;
@@ -76,10 +84,20 @@ export interface EventJson {
     source?: string;
     user?: number;
     reason?: string;
+    rule?: number;
+    from?: string;
+    to?: string;
+    kernel?: string;
+    next_hop?: string;
+    as_path?: Array<Segment>;
+    local_pref?: number;
+    med?: number;
 }
 
 export interface GapJson {
     gap: number;
+    routes: boolean;
+    before: number | null;
 }
 
 export interface Stats {
@@ -201,9 +219,19 @@ export interface Kernel {
     resolve_via_default: boolean;
 }
 
+export interface History {
+    events: number;
+    route_events: number;
+}
+
 export interface KernelReport {
     failed: number;
     unresolved: number;
+}
+
+export interface Segment {
+    type: string;
+    asns: Array<number>;
 }
 
 export interface SessionStatus {
@@ -238,11 +266,6 @@ export interface MessageCounts {
     notification: number;
     keepalive: number;
     route_refresh: number;
-}
-
-export interface Segment {
-    type: string;
-    asns: Array<number>;
 }
 
 export interface AggregatorJson {

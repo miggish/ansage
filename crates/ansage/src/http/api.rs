@@ -1,6 +1,11 @@
 //! The read-only JSON API (`/api/...`): the control socket's answers over HTTP.
 
-use crate::control::proto::{Family as RibFamily, Request};
+use clap::ValueEnum as _;
+
+use crate::{
+    control::proto::{Family as RibFamily, HistoryRequest, Request, WatchRequest},
+    history::Kind,
+};
 
 pub(super) enum ApiError {
     NotFound,
@@ -41,16 +46,23 @@ pub(super) fn api_request(name: &str, query: &str) -> Result<Request, ApiError> 
                     return Err(ApiError::Bad(format!("family {other:?}: ipv4 or ipv6")));
                 }
             };
-            let limit = get("limit")
-                .map(|l| l.parse::<usize>())
-                .transpose()
-                .map_err(|err| ApiError::Bad(format!("limit: {err}")))?;
             Request::Rib {
                 prefix: get("prefix"),
                 family,
-                limit,
+                limit: limit(get("limit"))?,
                 out: get("out"),
             }
+        }
+        "history" => {
+            allow(&["prefix", "neighbor", "type", "since", "until", "limit"])?;
+            Request::History(HistoryRequest {
+                prefix: get("prefix"),
+                neighbor: get("neighbor"),
+                kinds: kinds(get("type"))?,
+                since: get("since"),
+                until: get("until"),
+                limit: limit(get("limit"))?,
+            })
         }
         "fib" => {
             allow(&[])?;
@@ -58,6 +70,45 @@ pub(super) fn api_request(name: &str, query: &str) -> Result<Request, ApiError> 
         }
         _ => return Err(ApiError::NotFound),
     })
+}
+
+/// What `/api/events?history=1` adds to the stream, or None without it.
+/// Everything else in the query was always ignored and still is then.
+pub(super) fn stream_request(query: &str) -> Result<Option<WatchRequest>, ApiError> {
+    let params = parse_query(query).unwrap_or_default();
+    let mut request = WatchRequest::default();
+    if !params.iter().any(|(k, v)| k == "history" && v == "1") {
+        return Ok(None);
+    }
+    for (key, value) in params {
+        match key.as_str() {
+            "history" => {}
+            "prefix" => request.prefix = Some(value),
+            "neighbor" => request.neighbor = Some(value),
+            "type" => request.kinds = kinds(Some(value))?,
+            "routes" if value == "1" => request.routes = true,
+            _ => return Err(ApiError::Bad(format!("unknown parameter {key:?}"))),
+        }
+    }
+    Ok(Some(request))
+}
+
+fn limit(value: Option<String>) -> Result<Option<usize>, ApiError> {
+    value
+        .map(|l| l.parse::<usize>())
+        .transpose()
+        .map_err(|err| ApiError::Bad(format!("limit: {err}")))
+}
+
+/// Event types separated by commas.
+fn kinds(value: Option<String>) -> Result<Vec<Kind>, ApiError> {
+    value
+        .iter()
+        .flat_map(|list| list.split(','))
+        .map(|kind| {
+            Kind::from_str(kind, false).map_err(|_| ApiError::Bad(format!("type {kind:?}")))
+        })
+        .collect()
 }
 
 /// `a=1&b=%2F`: pairs, percent-decoded.

@@ -4,7 +4,7 @@ use std::{collections::HashSet, net::SocketAddr};
 
 use crate::config::Config;
 
-use crate::config::Kernel;
+use crate::config::{History, Kernel};
 
 use crate::config::Neighbor;
 
@@ -38,6 +38,9 @@ pub struct Plan {
     /// New `[kernel]` settings: routes move to the new table or metric,
     /// families follow.
     pub kernel: Option<Kernel>,
+    /// New `[history]` settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<History>,
 }
 
 fn as_strings<S: serde::Serializer>(prefixes: &[Prefix], s: S) -> Result<S::Ok, S::Error> {
@@ -139,6 +142,9 @@ pub fn plan(old: &Config, new: &Config) -> Result<Plan, String> {
     if old.kernel != new.kernel {
         plan.kernel = new.kernel.clone();
     }
+    if old.history != new.history {
+        plan.history = Some(new.history);
+    }
     Ok(plan)
 }
 
@@ -190,6 +196,15 @@ mod tests {
     #[test]
     fn same_config_changes_nothing() {
         assert!(plan(&parse(BASE), &parse(BASE)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_limits_change_without_a_restart() {
+        let new = format!("{BASE}\n[history]\nroute_events = 0\n");
+        let p = plan(&parse(BASE), &parse(&new)).unwrap();
+        let history = p.history.unwrap();
+        assert_eq!((history.events, history.route_events), (10_000, 0));
+        assert!(plan(&parse(&new), &parse(&new)).unwrap().is_empty());
     }
 
     #[test]

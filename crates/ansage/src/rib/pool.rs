@@ -16,7 +16,7 @@ use ansage_bgp::wire::{
 };
 use bytes::{Bytes, BytesMut};
 
-use crate::fib::Gateway;
+use crate::{fib::Gateway, history::Attrs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AttrId(u32);
@@ -213,6 +213,14 @@ impl AttrPool {
         let slot = self.slot(id);
         let bytes = Bytes::copy_from_slice(&slot.key[..slot.attr_len]);
         decode_path_attrs(bytes).expect("canonical bytes decode")
+    }
+
+    /// The attributes for an event, which may outlive the set.
+    pub fn event_attrs(&self, id: AttrId) -> Option<Attrs> {
+        let slot = self.slot(id);
+        let next_hop = slot.mp_next_hop.as_ref();
+        Attrs::shared(&slot.key, slot.attr_len, next_hop)
+            .or_else(|| Attrs::of(&self.attrs(id), next_hop))
     }
 
     /// Number of distinct sets in use.

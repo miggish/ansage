@@ -50,6 +50,7 @@ use ansage_bgp::wire::Prefix6;
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
+use crate::history::{Data, KernelState, Log};
 use apply::{Plan, Target, route_in};
 use entry::{Entry, Hop};
 
@@ -150,6 +151,7 @@ pub struct Fib<K> {
     adopted: HashSet<Prefix>,
     /// Prefixes the table has a connected, boot or static route for.
     local: HashSet<Prefix>,
+    log: Log,
 }
 
 impl<K: Kernel> Fib<K> {
@@ -169,7 +171,29 @@ impl<K: Kernel> Fib<K> {
             adopted_ids: HashSet::new(),
             adopted: HashSet::new(),
             local: HashSet::new(),
+            log: Log::new(0, 0),
         }
+    }
+
+    /// Records what changes in the kernel in `log`.
+    pub fn attach_log(&mut self, log: Log) {
+        self.log = log;
+    }
+
+    fn record(
+        &self,
+        prefix: Prefix,
+        state: KernelState,
+        hop: Option<u32>,
+        reason: Option<Box<str>>,
+    ) {
+        let next_hop = hop.and_then(|id| self.hops.get(&id)).map(|h| h.gw.addr);
+        let data = Data::Kernel {
+            state,
+            next_hop,
+            reason,
+        };
+        self.log.record_route(prefix, None, data);
     }
 
     /// Re-reads the routes ansage must not shadow (connected, boot,
@@ -241,9 +265,12 @@ impl<K: Kernel> Fib<K> {
                 warn!(id, %err, "cannot delete a nexthop object of the earlier run");
             }
         }
-        let left = self.adopted.len();
-        self.adopted.clear();
-        left
+        let left = std::mem::take(&mut self.adopted);
+        for &prefix in &left {
+            let reason = "installed before the restart, not sent again";
+            self.record(prefix, KernelState::Removed, None, Some(reason.into()));
+        }
+        left.len()
     }
 
     #[cfg(test)]
@@ -406,6 +433,7 @@ impl<K: Kernel> Fib<K> {
             .collect();
         for (prefix, entry) in prefixes {
             self.set_entry(prefix, Some(entry.with_state(RouteState::Unresolved)));
+            self.record(prefix, KernelState::Unresolved, entry.hop(), None);
         }
     }
 

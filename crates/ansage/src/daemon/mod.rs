@@ -47,7 +47,7 @@ use tracing::{Instrument, error, info, info_span};
 use crate::{
     control::{self, ReloadRequest, RestartRequest},
     fib::{self, FibHandle},
-    history::{self, Log},
+    history::Log,
     http,
     peer::{
         listen,
@@ -117,12 +117,12 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
     };
 
     let (rib_tx, rib_rx) = mpsc::channel(RIB_QUEUE);
+    let log = Log::new(config.history.events, config.history.route_events);
     // Before any session: missing rights end the start here.
     let fib = match &config.kernel {
-        Some(kernel) => Some(fib::start(kernel.into(), rib_tx.downgrade())?),
+        Some(kernel) => Some(fib::start(kernel.into(), rib_tx.downgrade(), log.clone())?),
         None => None,
     };
-    let log = Log::new(history::DEFAULT_EVENTS);
     let mut table = Rib::new(RibConfig::new(&config));
     table.attach_log(log.clone());
     if let Some(fib) = &fib {

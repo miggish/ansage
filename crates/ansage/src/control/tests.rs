@@ -47,7 +47,7 @@ struct Server {
 /// A context over a running RIB with neighbors 1 and 2; keep the sender
 /// and the reporters alive while it is used.
 fn context() -> (Arc<Context>, mpsc::Sender<RibMsg>, Vec<status::Reporter>) {
-    let log = Log::new(100);
+    let log = Log::new(100, 100);
     let mut rib = Rib::new(RibConfig {
         local_asn: 64500,
         announce: vec!["192.0.2.0/24".parse().unwrap()],
@@ -809,4 +809,111 @@ async fn changes_are_recorded_with_user_and_reason() {
         assert!(error(&reply).contains("reason"));
     }
     server.stop().await;
+}
+
+#[tokio::test]
+async fn history_over_the_socket_and_http() {
+    let (ctx, _rib, mut reporters) = context();
+    reporters[0].error("connect: refused");
+    ctx.log.record_route(
+        "2001:db8:5::/48".parse().unwrap(),
+        Some(2),
+        crate::history::Data::Lost("withdrawn by the neighbor"),
+    );
+    let withdraw = br#"{"cmd":"withdraw","prefixes":["192.0.2.0/24"],"reason":"disk full"}"#;
+    handle(&ctx, Some(1000), withdraw).await;
+    let ask = async |request: &str| -> Value {
+        serde_json::from_str(&handle(&ctx, Some(0), request.as_bytes()).await).unwrap()
+    };
+    let types = |events: &Value| -> Vec<String> {
+        let events = events.as_array().unwrap();
+        events
+            .iter()
+            .map(|e| e["type"].as_str().unwrap().into())
+            .collect()
+    };
+    let all = ask(r#"{"cmd":"history"}"#).await;
+    let (events, more) = (&all["ok"]["events"], &all["ok"]["more"]);
+    assert_eq!(types(events), ["announce", "neighbor", "lost", "withdraw"]);
+    assert_eq!(
+        (more, &events[3]["user"]),
+        (&Value::from(false), &Value::from(1000))
+    );
+
+    let one =
+        ask(r#"{"cmd":"history","prefix":"2001:db8:5::1","neighbor":"10.0.0.2","since":"1h"}"#);
+    assert_eq!(types(&one.await["ok"]["events"]), ["lost"]);
+    let two = ask(r#"{"cmd":"history","types":["withdraw","announce"],"limit":1}"#).await;
+    assert_eq!(types(&two["ok"]["events"]), ["withdraw"]);
+    assert_eq!(two["ok"]["more"], true);
+    assert!(error(&ask(r#"{"cmd":"history","since":"soon"}"#).await).contains("soon"));
+    assert!(error(&ask(r#"{"cmd":"history","prefix":"x"}"#).await).contains("prefix"));
+
+    // The same over HTTP, without the user.
+    let (status, _, body) = crate::http::route(
+        &ctx,
+        "GET",
+        "/api/history?prefix=192.0.2.0%2F24&type=withdraw",
+    )
+    .await;
+    assert_eq!(status, "200 OK", "{body}");
+    let reply: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(reply["events"][0]["reason"], "disk full");
+    assert!(reply["events"][0].get("user").is_none());
+    for bad in ["type=nope", "limit=x", "foo=1", "since=soon"] {
+        let (status, _, _) = crate::http::route(&ctx, "GET", &format!("/api/history?{bad}")).await;
+        assert_eq!(status, "400 Bad Request", "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn http_streams_history_only_on_request() {
+    let (ctx, _rib, mut reporters) = context();
+    let listener = crate::http::bind("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let task = tokio::spawn(crate::http::run(listener, ctx.clone(), shutdown_rx));
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+    let bad = http(addr, &get("/api/events?history=1&foo=1")).await;
+    assert_eq!(bad.0, 400);
+
+    let mut streams = Vec::new();
+    // Without history=1 the query is ignored, as it always was.
+    for query in ["t=5", "history=1&neighbor=10.0.0.2"] {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let request = get(&format!("/api/events?{query}"));
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        while !line.starts_with("data: ") {
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+        }
+        streams.push(reader);
+    }
+    let disable = br#"{"cmd":"peer","peer":"2","action":"disable","reason":"maintenance"}"#;
+    handle(&ctx, Some(1000), disable).await;
+    reporters[1].error("connect: refused");
+    let mut seen = Vec::new();
+    for reader in &mut streams {
+        let mut text = String::new();
+        // Both get the peer event; the history comes right after it.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            let mut line = String::new();
+            let read = tokio::time::timeout_at(deadline, reader.read_line(&mut line)).await;
+            if !matches!(read, Ok(Ok(1..))) {
+                break;
+            }
+            text.push_str(&line);
+        }
+        seen.push(text);
+    }
+    assert!(seen[0].contains("event: peer") && !seen[0].contains("event: history"));
+    assert_eq!(seen[1].matches("event: history").count(), 2, "{}", seen[1]);
+    assert!(seen[1].contains("maintenance") && !seen[1].contains("\"user\""));
+    shutdown.send(true).unwrap();
+    task.await.unwrap();
 }

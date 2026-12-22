@@ -55,6 +55,22 @@ impl Timestamp {
         Self::from_system(SystemTime::now())
     }
 
+    /// [`Self::now`] as of the last timer tick, a few milliseconds ago at
+    /// most. For events: a full table causes millions, and reading the exact
+    /// time takes over a microsecond where the kernel has no fast clock.
+    pub fn coarse() -> Self {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the call only writes to `time`, which outlives it.
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, &raw mut time) };
+        match (rc, u64::try_from(time.tv_sec)) {
+            (0, Ok(seconds)) => Self(seconds * 1000 + time.tv_nsec as u64 / 1_000_000),
+            _ => Self::now(),
+        }
+    }
+
     pub fn from_system(time: SystemTime) -> Self {
         let ms = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
         Self(u64::try_from(ms).unwrap_or(u64::MAX))
@@ -603,9 +619,15 @@ mod tests {
     }
 
     #[test]
+    fn the_coarse_clock_is_close_to_the_exact_one() {
+        let (coarse, exact) = (Timestamp::coarse(), Timestamp::now());
+        assert!(coarse.0.abs_diff(exact.0) < 1000, "{coarse:?} {exact:?}");
+    }
+
+    #[test]
     fn publishes_transitions_session_and_backoff() {
         let (mut reporter, handle) =
-            peer_channel(neighbor(), Duration::from_secs(10), Log::new(10));
+            peer_channel(neighbor(), Duration::from_secs(10), Log::new(10, 10));
         let mut rx = handle.status.clone();
         rx.mark_unchanged();
         let mut fsm = fsm();

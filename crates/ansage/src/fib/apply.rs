@@ -8,10 +8,12 @@ use ansage_netlink::Route;
 use ansage_bgp::wire::Prefix;
 use tracing::warn;
 
+use crate::history::KernelState;
+
 use super::{
     Fib, NEXTHOP_IDS, PROBE_ID, SWEEP_INTERVAL, Settings,
     entry::{Entry, Gateway, Hop},
-    kernel::{Kernel, Op},
+    kernel::{Kernel, Op, OpError},
     status::RouteState,
 };
 
@@ -19,7 +21,11 @@ use super::{
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Target {
     Hop(u32),
-    Route(Prefix),
+    /// `retry`: the last try failed, so another failure is no news.
+    Route {
+        prefix: Prefix,
+        retry: bool,
+    },
     /// Nothing to update (a nexthop delete, the old copy of a moved route).
     None,
 }
@@ -110,7 +116,11 @@ impl<K: Kernel> Fib<K> {
     ) {
         let shadowed = self.local.contains(&prefix);
         let usable = hop.filter(|id| !shadowed && self.hops[id].usable());
-        let target = Target::Route(prefix);
+        let before = self.entry(&prefix).map(|e| e.state());
+        let target = Target::Route {
+            prefix,
+            retry: before == Some(RouteState::Failed),
+        };
         if let Some(id) = usable {
             let route = route_in(self.settings, prefix, Some(id));
             plan.routes.push((Op::AddRoute(route), target));
@@ -127,14 +137,17 @@ impl<K: Kernel> Fib<K> {
             (None, false) => None,
             // Until the delete is confirmed.
             (_, true) => Some(Entry::new(hop, RouteState::Failed)),
-            (Some(_), false) => Some(Entry::new(
-                hop,
-                if shadowed {
-                    RouteState::Shadowed
+            (Some(_), false) => {
+                let (state, shown) = if shadowed {
+                    (RouteState::Shadowed, KernelState::Shadowed)
                 } else {
-                    RouteState::Unresolved
-                },
-            )),
+                    (RouteState::Unresolved, KernelState::Unresolved)
+                };
+                if before != Some(state) {
+                    self.record(prefix, shown, hop, None);
+                }
+                Some(Entry::new(hop, state))
+            }
         };
         self.set_entry(prefix, entry);
     }
@@ -182,7 +195,7 @@ impl<K: Kernel> Fib<K> {
                     first = Some((op.clone(), err.clone()));
                 }
             }
-            self.apply_result(op, *target, result.is_ok());
+            self.apply_result(op, *target, result.err());
         }
         if let Some((op, err)) = first {
             warn!(failed, of = ops.len(), first = ?op, %err,
@@ -190,7 +203,8 @@ impl<K: Kernel> Fib<K> {
         }
     }
 
-    fn apply_result(&mut self, op: &Op, target: Target, ok: bool) {
+    fn apply_result(&mut self, op: &Op, target: Target, err: Option<OpError>) {
+        let ok = err.is_none();
         match target {
             Target::None => {}
             Target::Hop(id) => {
@@ -198,7 +212,7 @@ impl<K: Kernel> Fib<K> {
                     hop.installed = false;
                 }
             }
-            Target::Route(prefix) => {
+            Target::Route { prefix, retry } => {
                 let Some(entry) = self.entry(&prefix) else {
                     return;
                 };
@@ -206,12 +220,23 @@ impl<K: Kernel> Fib<K> {
                     (_, false) => RouteState::Failed,
                     (Op::AddRoute(_), true) => RouteState::Installed,
                     (_, true) if entry.hop().is_none() => {
+                        self.record(prefix, KernelState::Removed, None, None);
                         self.set_entry(prefix, None);
                         return;
                     }
                     (_, true) if self.local.contains(&prefix) => RouteState::Shadowed,
                     (_, true) => RouteState::Unresolved,
                 };
+                let shown = match state {
+                    RouteState::Installed => KernelState::Installed,
+                    RouteState::Failed => KernelState::Failed,
+                    RouteState::Unresolved => KernelState::Unresolved,
+                    RouteState::Shadowed => KernelState::Shadowed,
+                };
+                if ok || !retry {
+                    let reason = err.map(|e| e.to_string().into());
+                    self.record(prefix, shown, entry.hop(), reason);
+                }
                 self.set_entry(prefix, Some(entry.with_state(state)));
             }
         }

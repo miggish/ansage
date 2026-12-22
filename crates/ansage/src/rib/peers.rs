@@ -120,7 +120,7 @@ impl Rib {
         }
         if settings.import == Import::None {
             self.stale.remove(&peer);
-            let removed = self.remove_routes(peer, [true, true]);
+            let removed = self.remove_routes(peer, [true, true], "import is none now");
             info!(peer, removed, "import policy is none now, routes removed");
             return;
         }
@@ -197,7 +197,7 @@ impl Rib {
             .copied()
             .collect();
         for prefix in &gone {
-            self.withdraw(peer, *prefix);
+            self.withdraw(peer, *prefix, "not sent again after the session was lost");
         }
         if self.stale.get(&peer).is_some_and(|s| s.prefixes.is_empty()) {
             self.stale.remove(&peer);
@@ -249,7 +249,7 @@ impl Rib {
         }
         let Some(retain) = retain else {
             self.stale.remove(&peer);
-            let removed = self.remove_routes(peer, [true, true]);
+            let removed = self.remove_routes(peer, [true, true], "session down");
             info!(peer, removed, stats = ?self.stats(), "peer down, routes removed");
             return;
         };
@@ -265,7 +265,7 @@ impl Rib {
         stale.deadline = deadline;
         let keep =
             [Afi::IPV4, Afi::IPV6].map(|afi| retain.families.contains(&(afi, Safi::UNICAST)));
-        let removed = self.remove_routes(peer, keep.map(|k| !k));
+        let removed = self.remove_routes(peer, keep.map(|k| !k), "session down");
         // Everything left of the peer is stale now, also what it sent again
         // before this session ended too.
         let prefixes: HashSet<Prefix> = self
@@ -286,19 +286,19 @@ impl Rib {
     }
 
     /// Removes the routes of `peer` from the tables selected by `[v4, v6]`.
-    fn remove_routes(&mut self, peer: SourceId, tables: [bool; 2]) -> usize {
+    fn remove_routes(&mut self, peer: SourceId, tables: [bool; 2], reason: &'static str) -> usize {
         // Keep only the keys for one family at a time. Process each change
         // before removing the next route, even on a full-table disconnect.
         let mut removed = 0;
         if tables[0] {
             for p in self.v4.prefixes_of(peer) {
-                self.withdraw(peer, Prefix::V4(p));
+                self.withdraw(peer, Prefix::V4(p), reason);
                 removed += 1;
             }
         }
         if tables[1] {
             for p in self.v6.prefixes_of(peer) {
-                self.withdraw(peer, Prefix::V6(p));
+                self.withdraw(peer, Prefix::V6(p), reason);
                 removed += 1;
             }
         }

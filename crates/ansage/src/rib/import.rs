@@ -2,7 +2,10 @@
 
 use std::{borrow::Cow, collections::BTreeMap, net::IpAddr};
 
-use crate::policy::{self, Import, RouteView};
+use crate::{
+    history::{Attrs, Data},
+    policy::{self, Import, RouteView},
+};
 use ansage_bgp::wire::{
     Afi, NextHop, Notification, PathAttr, Prefix, Safi, Update, cease_subcode, error_code,
 };
@@ -14,7 +17,7 @@ use super::{
     msg::PeerMsg,
     pool::AttrId,
     prefer,
-    table::{Route, SourceId},
+    table::{LOCAL, Route, SourceId},
 };
 
 /// Multicast and reserved space: 224.0.0.0/3 (multicast, class E) and
@@ -99,7 +102,7 @@ impl Rib {
         // RFC 4271 §4.3: withdrawals first, so a prefix listed as withdrawn
         // and announced in the same UPDATE ends up announced.
         for prefix in withdrawn {
-            self.withdraw(peer, prefix);
+            self.withdraw(peer, prefix, "withdrawn by the neighbor");
         }
         for (prefixes, eligible, next_hop) in [
             (announced, classic, None),
@@ -111,8 +114,12 @@ impl Rib {
             match eligible {
                 Err(reason) => {
                     debug!(peer, routes = prefixes.len(), reason, "routes not eligible");
+                    // Malformed attributes are not worth showing.
+                    let attrs = (!malformed)
+                        .then(|| Attrs::of(&update.attrs, next_hop))
+                        .flatten();
                     for prefix in prefixes {
-                        self.withdraw(peer, prefix);
+                        self.reject(peer, prefix, reason, None, attrs.clone());
                     }
                 }
                 Ok(attrs) => self.import(peer, &attrs, next_hop, prefixes),
@@ -202,7 +209,7 @@ impl Rib {
         let local_asn = self.config.local_asn;
         // By the accepting rule: its changes are the same for all of them.
         let mut accepted: BTreeMap<usize, Vec<Prefix>> = BTreeMap::new();
-        let mut rejected = Vec::new();
+        let mut rejected: Vec<(Prefix, Option<usize>)> = Vec::new();
         for prefix in prefixes {
             let view = RouteView {
                 prefix,
@@ -215,7 +222,7 @@ impl Rib {
                     accept: true,
                     rule: Some(rule),
                 } => accepted.entry(rule).or_default().push(prefix),
-                _ => rejected.push(prefix),
+                verdict => rejected.push((prefix, verdict.rule)),
             }
         }
         if !rejected.is_empty() {
@@ -226,8 +233,12 @@ impl Rib {
                 "routes rejected on import"
             );
         }
-        for prefix in rejected {
-            self.withdraw(peer, prefix);
+        if !rejected.is_empty() {
+            let shown = Attrs::of(attrs, next_hop);
+            for (prefix, rule) in rejected {
+                let reason = policy::rejected(rule, "import");
+                self.reject(peer, prefix, reason, rule, shown.clone());
+            }
         }
         for (rule, prefixes) in accepted {
             let rule = &filter.rules[rule];
@@ -240,6 +251,24 @@ impl Rib {
             };
             self.announce(peer, id, &prefixes);
         }
+    }
+
+    /// A route `peer` sent is not used, and replaces what it sent before.
+    fn reject(
+        &mut self,
+        peer: SourceId,
+        prefix: Prefix,
+        reason: &'static str,
+        rule: Option<usize>,
+        attrs: Option<Attrs>,
+    ) {
+        let data = Data::Rejected {
+            reason,
+            rule,
+            attrs,
+        };
+        self.log.record_route(prefix, Some(peer), data);
+        self.withdraw(peer, prefix, "replaced by a rejected route");
     }
 
     /// Inserts `prefixes` from `peer` with the interned set `attrs`
@@ -276,6 +305,10 @@ impl Rib {
                 Prefix::V6(p) => self.v6.upsert(p, route, &prefer),
             }
         };
+        if route.source != LOCAL && replaced != Some(route.attrs) {
+            let data = Data::Learned(self.pool.event_attrs(route.attrs));
+            self.log.record_route(prefix, Some(route.source), data);
+        }
         if let Some(old) = replaced {
             self.pool.release(old);
         }
@@ -285,7 +318,8 @@ impl Rib {
         replaced.is_none()
     }
 
-    pub(super) fn withdraw(&mut self, peer: SourceId, prefix: Prefix) {
+    /// Removes the route of `peer`, if it has one.
+    pub(super) fn withdraw(&mut self, peer: SourceId, prefix: Prefix, reason: &'static str) {
         if let Some(stale) = self.stale.get_mut(&peer) {
             stale.prefixes.remove(&prefix);
         }
@@ -300,6 +334,10 @@ impl Rib {
             return;
         };
         self.pool.release(attrs);
+        if peer != LOCAL {
+            self.log
+                .record_route(prefix, Some(peer), Data::Lost(reason));
+        }
         if let Some(state) = self.peers.get_mut(&peer) {
             state.received[family_index(prefix.afi())] -= 1;
         }

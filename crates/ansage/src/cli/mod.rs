@@ -17,7 +17,7 @@ use std::{
 use clap::{Subcommand, ValueEnum};
 
 use crate::{
-    control::proto::{PeerAction, Request, WatchRequest},
+    control::proto::{HistoryRequest, PeerAction, Request, WatchRequest},
     history::Kind,
 };
 
@@ -90,14 +90,44 @@ pub enum Command {
     /// Restore the running config from before a pending timed reload.
     Rollback,
     /// Print what happens as it happens, until interrupted: sessions coming up
-    /// and going down, and why. With --json one object per line.
+    /// and going down, and changes to our own prefixes. With --json one object
+    /// per line.
     Watch {
+        /// Only events of this prefix (exact) or of prefixes containing this
+        /// address, also when it is a learned route.
+        prefix: Option<String>,
+        /// Also learned routes: with a full table that is a lot.
+        #[arg(long)]
+        routes: bool,
         /// Only this neighbor (ID, address or address:port).
         #[arg(long)]
         neighbor: Option<String>,
         /// Only these types, separated by commas.
         #[arg(long = "type", value_name = "TYPE", value_delimiter = ',')]
         kinds: Vec<Kind>,
+    },
+    /// What happened: sessions, own prefixes, and learned routes from the
+    /// neighbor to the kernel and to other neighbors. Oldest first.
+    History {
+        /// Only events of this prefix (exact) or of prefixes containing this
+        /// address.
+        prefix: Option<String>,
+        /// Only this neighbor (ID, address or address:port).
+        #[arg(long)]
+        neighbor: Option<String>,
+        /// Only these types, separated by commas.
+        #[arg(long = "type", value_name = "TYPE", value_delimiter = ',')]
+        kinds: Vec<Kind>,
+        /// From this time on: how long ago (10m, 2h), or UTC like
+        /// "2026-12-22 14:03".
+        #[arg(long, value_name = "TIME")]
+        since: Option<String>,
+        /// Up to this time.
+        #[arg(long, value_name = "TIME")]
+        until: Option<String>,
+        /// At most this many of the newest events [default: 1000].
+        #[arg(long)]
+        limit: Option<usize>,
     },
     /// Check peer sessions, initial synchronization and kernel route status.
     Doctor,
@@ -289,8 +319,37 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
             };
             call(socket, json, request, |reply| show::reload(reply, dry_run))
         }
-        Command::Watch { neighbor, kinds } => {
-            watch::run(socket, json, WatchRequest { neighbor, kinds })
+        Command::Watch {
+            prefix,
+            routes,
+            neighbor,
+            kinds,
+        } => {
+            let request = WatchRequest {
+                prefix,
+                neighbor,
+                kinds,
+                routes,
+            };
+            watch::run(socket, json, request)
+        }
+        Command::History {
+            prefix,
+            neighbor,
+            kinds,
+            since,
+            until,
+            limit,
+        } => {
+            let request = HistoryRequest {
+                prefix,
+                neighbor,
+                kinds,
+                since,
+                until,
+                limit,
+            };
+            call(socket, json, Request::History(request), watch::history)
         }
         Command::Doctor => call(socket, json, Request::Doctor, show::doctor),
         Command::Upgrade {

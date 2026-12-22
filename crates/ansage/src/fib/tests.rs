@@ -1235,3 +1235,55 @@ fn settings_from_config() {
     assert_eq!((settings.table, settings.metric), (100, 32));
     assert!(!settings.resolve_via_default);
 }
+
+#[test]
+fn events_say_what_the_kernel_has() {
+    use crate::history::{Filter, ItemJson, Log};
+    let mut fib = fib();
+    let log = Log::new(0, 100);
+    fib.attach_log(log.clone());
+    let mut cursor = log.end();
+    let mut seen = || -> Vec<(String, String, bool)> {
+        let names = HashMap::new();
+        log.read(&mut cursor, &Filter::default())
+            .items
+            .iter()
+            .map(|i| serde_json::to_value(ItemJson::new(i, &names, false)).unwrap())
+            .map(|e| {
+                let text = |key: &str| e[key].as_str().unwrap_or("-").to_string();
+                (text("kernel"), text("next_hop"), !e["reason"].is_null())
+            })
+            .collect()
+    };
+    let event = |state: &str, hop: &str, reason| (state.to_string(), hop.to_string(), reason);
+    for (prefix, [one, two, nowhere]) in [
+        ("203.0.113.0/24", ["10.0.0.2", "10.0.0.3", "172.16.0.1"]),
+        (
+            "2001:db8:5::/48",
+            ["2001:db8:ff::2", "2001:db8:ff::3", "2001:db8:aa::1"],
+        ),
+    ] {
+        fib.update(&[(p(prefix), Some(a(one)))]);
+        assert_eq!(seen(), [event("installed", one, false)]);
+        // Another neighbor takes over.
+        fib.update(&[(p(prefix), Some(a(two)))]);
+        assert_eq!(seen(), [event("installed", two, false)]);
+        fib.update(&[(p(prefix), Some(a(nowhere)))]);
+        assert_eq!(seen(), [event("unresolved", nowhere, false)]);
+        fib.update(&[(p(prefix), Some(a(one)))]);
+        fib.update(&[(p(prefix), None::<IpAddr>)]);
+        assert_eq!(
+            seen(),
+            [event("installed", one, false), event("removed", "-", false)]
+        );
+        // Refused again and again is one event.
+        fib.kernel().refuse.insert(p(prefix));
+        fib.update(&[(p(prefix), Some(a(one)))]);
+        fib.refresh();
+        fib.refresh();
+        assert_eq!(seen(), [event("failed", one, true)]);
+        fib.kernel().refuse.clear();
+        fib.refresh();
+        assert_eq!(seen(), [event("installed", one, false)]);
+    }
+}

@@ -11,6 +11,7 @@ use tokio::{
 use super::{EVENT_POLL, SUMMARY_INTERVAL};
 use crate::{
     control::{self, Context, proto::Request},
+    history::Filter,
     peer::status::PeerHandle,
 };
 
@@ -18,10 +19,12 @@ use crate::{
 /// stops. `summary` (the `/api/summary` JSON) first, every
 /// [`SUMMARY_INTERVAL`] and when the neighbors change (reload); `peer`
 /// (that neighbor's `/api/peers` entry) when its state, timers or last
-/// error change. `error` when an answer fails.
+/// error change. `error` when an answer fails. With `filter`, `history` for
+/// every event it wants, and for gaps.
 pub(super) async fn events(
     stream: &mut TcpStream,
     ctx: &Context,
+    filter: Option<Filter>,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
     stream
@@ -33,6 +36,7 @@ pub(super) async fn events(
     let mut last_summary: Option<tokio::time::Instant> = None;
     let mut tick = tokio::time::interval(EVENT_POLL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut cursor = ctx.log.end();
     let mut buf = [0u8; 256];
     loop {
         tokio::select! {
@@ -74,6 +78,16 @@ pub(super) async fn events(
                 .await
                 .map(|v| v.get(0).cloned().unwrap_or_default());
             send_event(stream, "peer", detail).await?;
+        }
+        while let Some(filter) = &filter {
+            let batch = ctx.log.read(&mut cursor, filter);
+            for item in control::events::items(ctx, &batch.items, false) {
+                let value = serde_json::to_value(item).map_err(|err| err.to_string());
+                send_event(stream, "history", value).await?;
+            }
+            if !batch.more {
+                break;
+            }
         }
     }
 }

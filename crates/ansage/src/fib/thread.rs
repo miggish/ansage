@@ -23,7 +23,10 @@ use super::{
     DEBOUNCE, Fib, FibMsg, PROBE_ID, SWEEP_INTERVAL, Settings,
     kernel::{Kernel, Netlink, Op, OpError},
 };
-use crate::rib::{RibMsg, STALE_PATH_TIME};
+use crate::{
+    history::Log,
+    rib::{RibMsg, STALE_PATH_TIME},
+};
 
 /// Checks that ansage may and can install routes: creates and deletes a
 /// blackhole nexthop object. The error says what to change.
@@ -95,7 +98,11 @@ impl FibHandle {
 
 /// Opens the netlink socket, checks the rights and starts the thread. It
 /// takes over what an earlier run left in the kernel (see [`Fib::adopt`]).
-pub fn start(settings: Settings, rib: mpsc::WeakSender<RibMsg>) -> Result<FibHandle, String> {
+pub fn start(
+    settings: Settings,
+    rib: mpsc::WeakSender<RibMsg>,
+    log: Log,
+) -> Result<FibHandle, String> {
     let mut kernel = Netlink::open().map_err(open_error)?;
     probe(&mut kernel)?;
     let (tx, rx) = std_mpsc::channel();
@@ -107,7 +114,9 @@ pub fn start(settings: Settings, rib: mpsc::WeakSender<RibMsg>) -> Result<FibHan
         .name("ansage-fib".into())
         .spawn(move || {
             let _span = info_span!("fib").entered();
-            run(Fib::new(kernel, settings), rx, rib, &pending);
+            let mut fib = Fib::new(kernel, settings);
+            fib.attach_log(log);
+            run(fib, rx, rib, &pending);
         })
         .map_err(|err| format!("[kernel]: cannot start the FIB thread: {err}"))?;
     Ok(FibHandle { tx, thread })

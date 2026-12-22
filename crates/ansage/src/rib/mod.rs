@@ -121,6 +121,8 @@ struct Outbound {
     dirty: HashMap<Prefix, PendingExport>,
     /// Adj-RIB-Out: what we last announced, by the source attribute set.
     advertised: HashMap<Prefix, AttrId>,
+    /// Those of them that are our own routes.
+    own: HashSet<Prefix>,
     /// Families still waiting for their End-of-RIB.
     eor_pending: Vec<Afi>,
     ready: bool,
@@ -180,7 +182,7 @@ impl Rib {
             leases: HashMap::new(),
             prior_own: HashMap::new(),
             fib: None,
-            log: Log::new(0),
+            log: Log::new(0, 0),
             unreachable: HashSet::new(),
             protected: HashSet::new(),
         };

@@ -1,4 +1,4 @@
-//! UTC dates for the event output, without a time zone database.
+//! UTC dates for events, without a time zone database.
 
 use crate::peer::status::Timestamp;
 
@@ -33,4 +33,76 @@ fn civil(days: u64) -> (u64, u64, u64) {
     };
     let year = era * 400 + year_of_era + u64::from(month <= 2);
     (year, month, day)
+}
+
+/// A point in time as the operator writes it: `10m` (ago; also s, h and d),
+/// or a UTC date like `2026-12-22`, `2026-12-22 14:03` or
+/// `2026-12-22T14:03:22Z`.
+pub fn parse(text: &str, now: Timestamp) -> Result<Timestamp, String> {
+    let text = text.trim();
+    ago(text)
+        .map(|ms| Timestamp(now.0.saturating_sub(ms)))
+        .or_else(|| date(text))
+        .ok_or_else(|| {
+            format!(
+                "time {text:?}: use a duration like 10m, or a UTC time like \"2026-12-22 14:03\""
+            )
+        })
+}
+
+/// A duration in milliseconds.
+fn ago(text: &str) -> Option<u64> {
+    let unit = match text.chars().last()? {
+        's' => 1000,
+        'm' => 60_000,
+        'h' => 3_600_000,
+        'd' => 86_400_000,
+        _ => return None,
+    };
+    number(&text[..text.len() - 1])?.checked_mul(unit)
+}
+
+/// Digits only: `parse` alone would take a sign.
+fn number(text: &str) -> Option<u64> {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| text.parse().ok()).flatten()
+}
+
+fn date(text: &str) -> Option<Timestamp> {
+    let text = text.strip_suffix('Z').unwrap_or(text);
+    let (date, time) = match text.split_once([' ', 'T']) {
+        Some((date, time)) => (date, time),
+        None => (text, "00:00"),
+    };
+    let numbers = |text: &str, separator: char| -> Option<Vec<u64>> {
+        text.split(separator).map(number).collect()
+    };
+    let [year, month, day] = numbers(date, '-')?[..] else {
+        return None;
+    };
+    let (hour, minute, second) = match numbers(time, ':')?[..] {
+        [h, m] => (h, m, 0),
+        [h, m, s] => (h, m, s),
+        _ => return None,
+    };
+    if !(1970..=9999).contains(&year) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = days(year, month, day);
+    // The way back finds days that do not exist, like February 30.
+    if !(1..=12).contains(&month) || civil(days) != (year, month, day) {
+        return None;
+    }
+    Some(Timestamp(
+        (days * 86_400 + hour * 3600 + minute * 60 + second) * 1000,
+    ))
+}
+
+/// The reverse of [`civil`].
+fn days(year: u64, month: u64, day: u64) -> u64 {
+    let year = year - u64::from(month <= 2);
+    let (era, year_of_era) = (year / 400, year % 400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day.max(1) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    (era * 146_097 + day_of_era).saturating_sub(719_468)
 }

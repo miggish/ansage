@@ -100,9 +100,9 @@ prefixes`. See [Transit and filters](/docs/guides/transit#what-a-neighbor-gets).
 With `[kernel]`: the installed routes by state, and every BGP next hop with the gateway and
 interface it resolves through. See [Kernel routes](/docs/guides/kernel-routes).
 
-## Watch
+## Events
 
-### `ansage watch [--neighbor NEIGHBOR] [--type TYPE,...]`
+### `ansage watch [PREFIX | ADDRESS] [--neighbor NEIGHBOR] [--type TYPE,...] [--routes]`
 
 Prints events as they happen until you interrupt it. It uses the control socket, so it works
 without `metrics_listen`.
@@ -113,21 +113,69 @@ ansage 0.7.1, AS 64500, 1 of 2 neighbors established
 2026-12-22 14:03:22Z  neighbor  10.0.0.1  Idle: notification received: cease (6/2) "maintenance"
 2026-12-22 14:05:10Z  neighbor  10.0.0.1  Established
 2026-12-22 14:06:31Z  withdraw  192.0.2.0/24  by control, user 1000: disk full
+2026-12-22 14:06:31Z  unsent    192.0.2.0/24  10.0.0.1: no route
 ```
+
+It shows sessions, what operators do and our own prefixes. `--routes` adds learned routes,
+which with a full table is a lot. Naming a prefix, or a type that only learned routes have,
+adds them too.
+
+### `ansage history [PREFIX | ADDRESS] [--neighbor NEIGHBOR] [--type TYPE,...] [--since TIME] [--until TIME] [--limit N]`
+
+The same events from the past, oldest first, always with learned routes. At most the newest
+`--limit` (default 1000).
+
+```txt
+$ ansage history 203.0.113.0/24 --since 10m
+2026-12-22 14:03:22Z  lost      203.0.113.0/24  10.0.0.1: session down
+2026-12-22 14:03:22Z  best      203.0.113.0/24  10.0.0.1 -> 10.0.0.2  path 64502 3356  via 10.0.0.2
+2026-12-22 14:03:22Z  kernel    203.0.113.0/24  installed  via 10.0.0.2
+```
+
+- A prefix matches exactly. An address matches every prefix that contains it.
+- `TIME` is how long ago (`90s`, `10m`, `2h`, `7d`) or UTC (`"2026-12-22 14:03"`).
+- `--neighbor` also finds best routes that moved to or away from that neighbor.
+
+### Event types
 
 | Type | Recorded when |
 |---|---|
 | `neighbor` | a session comes up or goes down, or cannot be opened, with the reason. A neighbor that keeps failing the same way is recorded once. Also `ansage peer ... disable`, `enable` and `reset` |
 | `announce`, `withdraw` | one of our own prefixes is announced or withdrawn. Renewing a lease is not recorded |
 | `drain`, `undrain` | a drain of one prefix or of all of them begins or ends |
+| `learned` | a neighbor sent a new or changed route. The attributes are those after the import policy |
+| `lost` | that route is gone, with the reason |
+| `rejected` | a route is not used: an AS loop, a leak, malformed, or the import filter, with its rule. `import = "none"` ignores routes without an event |
+| `best` | the best route comes from another source now, `none` or `local` included |
+| `kernel` | the route is `installed` or `removed`, the kernel refused it (`failed`), its next hop is unreachable (`unresolved`), or the kernel has its own route (`shadowed`) |
+| `sent`, `unsent` | a route was sent to or withdrawn from a neighbor, with the export rule that decided. When a session goes down there is no `unsent` |
 
-Times are UTC. With `--json` every line is one event and the first line, with the neighbor
-count, is left out. For changes to our own prefixes, `source` says what made them: `startup`,
-`control` (a command), `reload`, `rollback`, `lease` (it ran out) or `shutdown` (`drain_time`).
-Commands also have the Unix user ID that sent them in `user`; with `sudo` that is 0. `seq` counts up from 1 at every start.
+Routes show the AS path, next hop, LOCAL_PREF and MED. Very long AS paths are left out.
 
-A client that reads too slowly loses events and gets `-- 120 events missing --` in their
-place (`{"gap":120}` with `--json`). At most 8 clients can watch at the same time.
+### Gaps
+
+Events are kept in memory, as many as [`[history]`](/docs/reference/config#history) allows.
+Learned routes have their own limit, so a full table does not push out the others. Where
+events are missing, because they were dropped or `watch` could not keep up, a line says so:
+
+```txt
+-- 48210 learned-route events missing before 2026-12-22 14:03:22Z --
+```
+
+A restart starts an empty history.
+
+### JSON
+
+With `--json`, `watch` prints one event per line, without the first line. `history` prints an
+object with `events`, `more` (older events were left out), `started` and `now`. An entry has
+`seq` (counts up from 1 at every start), `at` (unix milliseconds), `type` and the fields that
+apply. A gap is `{"gap":48210,"routes":true,"before":1797948202000}`.
+
+For changes to our own prefixes, `source` says what made them: `startup`, `control` (a
+command), `reload`, `rollback`, `lease` (it ran out) or `shutdown` (`drain_time`). Commands
+also have the Unix user ID that sent them in `user`; with `sudo` that is 0.
+
+At most 8 clients can watch at the same time.
 
 ## Own prefixes
 
@@ -147,7 +195,7 @@ Announced: 192.0.2.0/24
 Own prefixes now: 2001:db8:1::/48, 192.0.2.0/24
 ```
 
-`--reason` is recorded with the change and shown by [`ansage watch`](#watch): one line of at
+`--reason` is recorded with the change and shown by [`ansage history`](#events): one line of at
 most 256 bytes. Neighbors never see it.
 
 Without a lease, runtime changes last until restart. A reload with unchanged prefixes
@@ -232,8 +280,7 @@ With `--dry-run`, validate and display the plan without applying it.
 The JSON plan lists `added`, `removed`, `updated` and `restarted` neighbors,
 `announce` and `withdraw` prefixes, prefixes that become health-managed in
 `managed` (omitted when there are none) and any changes to kernel settings,
-`max_prefix_restart` or `drain_time`.
-
+`max_prefix_restart`, `drain_time` or `history`.
 
 Without `--dry-run`, the daemon re-reads the config and applies the changes.
 

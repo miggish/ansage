@@ -99,6 +99,9 @@ pub struct Config {
     /// Install the best routes learned from neighbors into the kernel's
     /// routing table. Off without this section; needs CAP_NET_ADMIN.
     pub kernel: Option<Kernel>,
+    /// What `ansage history` remembers.
+    #[serde(default)]
+    pub history: History,
     #[serde(default, rename = "neighbor")]
     pub neighbors: Vec<Neighbor>,
     /// Named filters for a neighbor's `import` and `export`.
@@ -107,6 +110,41 @@ pub struct Config {
     #[serde(skip)]
     original: ConfigText,
 }
+
+/// What `ansage history` remembers. On by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct History {
+    /// Events kept in memory about sessions, operator actions and our own
+    /// prefixes. 0 turns them off.
+    #[serde(default = "default_events")]
+    pub events: u32,
+    /// Events kept in memory about learned routes. They have their own limit
+    /// because loading a full table causes millions. 0 turns them off.
+    #[serde(default = "default_route_events")]
+    pub route_events: u32,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            events: default_events(),
+            route_events: default_route_events(),
+        }
+    }
+}
+
+fn default_events() -> u32 {
+    10_000
+}
+
+fn default_route_events() -> u32 {
+    100_000
+}
+
+/// Upper bound for the `[history]` limits: a query looks at every event while
+/// the routing tasks wait to record new ones.
+const MAX_EVENTS: u32 = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -703,6 +741,16 @@ impl Config {
             return invalid("max_connect_retry must not be below connect_retry".into());
         }
         check_hold_time("hold_time", self.hold_time)?;
+        for (name, limit) in [
+            ("events", self.history.events),
+            ("route_events", self.history.route_events),
+        ] {
+            if limit > MAX_EVENTS {
+                return invalid(format!(
+                    "history: {name} must be at most {MAX_EVENTS}, got {limit}"
+                ));
+            }
+        }
         if self.drain_time > MAX_DRAIN_TIME {
             return invalid(format!(
                 "drain_time must be at most {MAX_DRAIN_TIME} seconds, got {}",

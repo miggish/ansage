@@ -14,12 +14,13 @@ metrics_listen = "127.0.0.1:9179"
 | `/api/peers` | all peers, or one with `?peer=` |
 | `/api/rib` | `?prefix=`, or `?family=ipv4&limit=N` |
 | `/api/fib` | kernel routes and next hops |
+| `/api/history` | past events, `?prefix=`, `?neighbor=`, `?since=10m`, see [Events](/docs/reference/cli#events) |
 | `/api/events` | Server-Sent Events: `summary` at once and every 5 s, `peer` on every session change |
 
 The JSON is the same as `ansage show ... --json`; details in the [HTTP API](/docs/reference/http-api).
 
 <Callout type="warn" title="Trusted hosts only">
-The API includes session details and routes, so bind it to an address only trusted hosts
+The API includes session details, routes and the reasons given with `--reason`, so bind it to an address only trusted hosts
 reach. Changing `metrics_listen` needs a restart.
 </Callout>
 

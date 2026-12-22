@@ -89,6 +89,9 @@ pub fn reload(v: &Value, preview: bool) -> String {
     if !v["kernel"].is_null() {
         let _ = writeln!(out, "Kernel settings {}", v["kernel"]);
     }
+    if !v["history"].is_null() {
+        let _ = writeln!(out, "History settings {}", v["history"]);
+    }
     if preview {
         return if out.is_empty() {
             "No changes planned\n".into()

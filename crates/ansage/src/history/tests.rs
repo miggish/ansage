@@ -22,7 +22,7 @@ fn seqs(batch: &Batch) -> Vec<u64> {
 
 #[test]
 fn a_reader_gets_each_event_once_and_only_new_ones() {
-    let log = Log::new(10);
+    let log = Log::new(10, 10);
     log.record(None, Some(1), up());
     let mut cursor = log.end();
     assert!(log.read(&mut cursor, &Filter::default()).items.is_empty());
@@ -36,13 +36,23 @@ fn a_reader_gets_each_event_once_and_only_new_ones() {
 
 #[test]
 fn a_reader_that_falls_behind_learns_how_much_it_missed() {
-    let log = Log::new(3);
+    let log = Log::new(3, 0);
     let mut cursor = log.end();
     for _ in 0..5 {
         log.record(None, Some(1), up());
     }
     let batch = log.read(&mut cursor, &Filter::default());
-    assert_eq!(batch.items[0], Item::Gap(2));
+    let Item::Event(Event { at: first_at, .. }) = batch.items[1] else {
+        panic!("{batch:?}");
+    };
+    assert_eq!(
+        batch.items[0],
+        Item::Gap(Gap {
+            missing: 2,
+            routes: false,
+            before: Some(first_at),
+        })
+    );
     assert_eq!(seqs(&batch), [3, 4, 5]);
     // Reported once.
     assert!(log.read(&mut cursor, &Filter::default()).items.is_empty());
@@ -50,7 +60,7 @@ fn a_reader_that_falls_behind_learns_how_much_it_missed() {
 
 #[test]
 fn one_read_is_bounded() {
-    let log = Log::new(SCAN * 2);
+    let log = Log::new(2 * SCAN as u32, 0);
     let mut cursor = log.end();
     for _ in 0..SCAN + 1 {
         log.record(None, Some(1), up());
@@ -63,7 +73,7 @@ fn one_read_is_bounded() {
 
 #[test]
 fn filters_by_neighbor() {
-    let log = Log::new(10);
+    let log = Log::new(10, 10);
     let mut cursor = log.end();
     log.record(None, Some(1), up());
     log.record(None, Some(2), up());
@@ -102,4 +112,143 @@ fn the_user_is_only_shown_on_request() {
     assert_eq!(public["reason"], "disk full");
     let private = serde_json::to_value(EventJson::new(&event, &names, true)).unwrap();
     assert_eq!(private["user"], 1000);
+}
+
+fn p(s: &str) -> Prefix {
+    s.parse().unwrap()
+}
+
+#[test]
+fn learned_routes_do_not_push_out_other_events() {
+    let log = Log::new(5, 3);
+    log.record(None, Some(1), up());
+    for _ in 0..100 {
+        log.record_route(p("203.0.113.0/24"), Some(1), Data::Lost("test"));
+    }
+    log.record(None, Some(1), up());
+    let all = log.newest(&Filter::default(), 100);
+    // The gap comes where the lost events were, not at the start.
+    assert_eq!(seqs(&all), [1, 99, 100, 101, 102]);
+    assert!(
+        matches!(
+            all.items[1],
+            Item::Gap(Gap {
+                missing: 97,
+                routes: true,
+                before: Some(_)
+            })
+        ),
+        "{all:?}"
+    );
+    // Without learned routes nothing is missing.
+    let filter = Filter {
+        kinds: vec![Kind::Neighbor],
+        ..Filter::default()
+    };
+    assert_eq!(log.newest(&filter, 100).items.len(), 2);
+    let mut cursor = Cursor {
+        events: 0,
+        routes: 0,
+    };
+    let filter = Filter {
+        no_routes: true,
+        ..Filter::default()
+    };
+    assert_eq!(seqs(&log.read(&mut cursor, &filter)), [1, 102]);
+}
+
+#[test]
+fn newest_keeps_the_order_and_says_when_there_is_more() {
+    let log = Log::new(10, 10);
+    for i in 0..3 {
+        log.record(Some(p("192.0.2.0/24")), None, Data::Lost("a"));
+        log.record_route(p("2001:db8::/32"), Some(i), Data::Lost("b"));
+    }
+    let batch = log.newest(&Filter::default(), 4);
+    assert_eq!((seqs(&batch), batch.more), (vec![3, 4, 5, 6], true));
+    let batch = log.newest(&Filter::default(), 6);
+    assert_eq!((seqs(&batch).len(), batch.more), (6, false));
+}
+
+#[test]
+fn a_smaller_limit_drops_the_oldest() {
+    let log = Log::new(10, 10);
+    for _ in 0..10 {
+        log.record(None, Some(1), up());
+    }
+    log.set_limits(2, 0);
+    assert_eq!(seqs(&log.newest(&Filter::default(), 100)), [9, 10]);
+    log.record_route(p("192.0.2.0/24"), None, Data::Lost("off"));
+    assert_eq!(seqs(&log.newest(&Filter::default(), 100)), [9, 10]);
+}
+
+#[test]
+fn prefixes_match_exactly_and_addresses_by_containment() {
+    let contains =
+        |addr: &str, prefix: &str| Match::Contains(addr.parse().unwrap()).wants(p(prefix));
+    assert!(contains("192.0.2.77", "192.0.2.0/24"));
+    assert!(contains("192.0.2.77", "192.0.2.77/32"));
+    assert!(contains("192.0.2.77", "0.0.0.0/0"));
+    assert!(!contains("192.0.3.1", "192.0.2.0/24"));
+    assert!(!contains("192.0.2.1", "::/0"));
+    assert!(contains("2001:db8::1", "2001:db8::/32"));
+    assert!(contains("2001:db8::1", "::/0"));
+    assert!(!contains("2001:db9::1", "2001:db8::/32"));
+    assert!(Match::Exact(p("192.0.2.0/24")).wants(p("192.0.2.0/24")));
+    assert!(!Match::Exact(p("192.0.2.0/24")).wants(p("192.0.2.0/25")));
+}
+
+#[test]
+fn times_are_durations_or_utc_dates() {
+    let now = Timestamp(1_000_000_000_000);
+    let parse = |s: &str| time::parse(s, now).map(|t| t.0);
+    assert_eq!(parse("90s"), Ok(now.0 - 90_000));
+    assert_eq!(parse("2h"), Ok(now.0 - 7_200_000));
+    assert_eq!(parse("99999d"), Ok(0));
+    for date in ["2000-02-29", "2000-02-29 00:00", "2000-02-29T00:00:00Z"] {
+        assert_eq!(parse(date), Ok(951_782_400_000), "{date}");
+    }
+    // What the output prints can be pasted back.
+    assert_eq!(parse(&time::format(now)), Ok(now.0));
+    for bad in [
+        "",
+        "m",
+        "-5m",
+        "10",
+        "10é",
+        "2023-02-29",
+        "2023-13-01",
+        "2023-00-10",
+        "2023-01-00",
+        "2023-01-01 24:00",
+        "2023-01-01 1",
+        "+2023-01-01",
+        "99999999999999999999d",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn events_keep_only_attributes_of_bounded_size() {
+    use ansage_bgp::wire::{AsPath, PathAttr};
+    let of = |length: usize| {
+        let attrs = [
+            PathAttr::AsPath(AsPath::sequence(vec![64501; length])),
+            PathAttr::LocalPref(200),
+            PathAttr::Communities(vec![1; 1000]),
+        ];
+        Attrs::of(&attrs, None)
+    };
+    let event = Event {
+        seq: 1,
+        at: Timestamp(0),
+        prefix: Some(p("192.0.2.0/24")),
+        neighbor: Some(1),
+        data: Data::Learned(of(2)),
+    };
+    let json = EventJson::new(&event, &HashMap::new(), false);
+    assert_eq!(json.as_path.unwrap()[0].asns, [64501, 64501]);
+    assert_eq!(json.local_pref, Some(200));
+    assert_eq!(of(200), None);
 }

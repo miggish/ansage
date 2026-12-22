@@ -1,0 +1,99 @@
+//! Requests for events: `history`, and the filters it shares with `watch`.
+
+use std::net::IpAddr;
+
+use super::{
+    Context, DEFAULT_LIMIT, MAX_LIMIT,
+    answer::matches,
+    proto::{HistoryReply, HistoryRequest, WatchRequest},
+};
+use crate::{
+    history::{Filter, Item, ItemJson, Match, time},
+    peer::status::Timestamp,
+    rib::SourceId,
+};
+
+/// `private`: see [`crate::history::EventJson::new`].
+pub(super) fn history(
+    ctx: &Context,
+    request: &HistoryRequest,
+    private: bool,
+) -> Result<HistoryReply, String> {
+    let now = Timestamp::now();
+    let time = |text: &Option<String>| {
+        text.as_deref()
+            .map(|text| time::parse(text, now))
+            .transpose()
+    };
+    let filter = Filter {
+        prefix: prefix(request.prefix.as_deref())?,
+        neighbors: neighbors(ctx, request.neighbor.as_deref())?,
+        kinds: request.kinds.clone(),
+        no_routes: false,
+        since: time(&request.since)?,
+        until: time(&request.until)?,
+    };
+    let limit = request.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
+    let batch = ctx.log.newest(&filter, limit);
+    Ok(HistoryReply {
+        started: ctx.started,
+        now,
+        more: batch.more,
+        events: items(ctx, &batch.items, private),
+    })
+}
+
+pub(crate) fn watch_filter(ctx: &Context, request: &WatchRequest) -> Result<Filter, String> {
+    let routes = request.routes
+        || request.prefix.is_some()
+        || request.kinds.iter().any(|kind| kind.only_routes());
+    Ok(Filter {
+        prefix: prefix(request.prefix.as_deref())?,
+        neighbors: neighbors(ctx, request.neighbor.as_deref())?,
+        kinds: request.kinds.clone(),
+        no_routes: !routes,
+        since: None,
+        until: None,
+    })
+}
+
+pub(crate) fn items(ctx: &Context, items: &[Item], private: bool) -> Vec<ItemJson> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let names = ctx.log.neighbors();
+    items
+        .iter()
+        .map(|item| ItemJson::new(item, &names, private))
+        .collect()
+}
+
+fn prefix(text: Option<&str>) -> Result<Option<Match>, String> {
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    if let Ok(addr) = text.parse::<IpAddr>() {
+        return Ok(Some(Match::Contains(addr)));
+    }
+    match text.parse() {
+        Ok(prefix) => Ok(Some(Match::Exact(prefix))),
+        Err(err) => Err(format!("prefix {text:?}: {err}")),
+    }
+}
+
+fn neighbors(ctx: &Context, wanted: Option<&str>) -> Result<Option<Vec<SourceId>>, String> {
+    let Some(wanted) = wanted else {
+        return Ok(None);
+    };
+    let ids: Vec<SourceId> = ctx
+        .log
+        .neighbors()
+        .into_iter()
+        .filter(|&(id, address)| matches(wanted, id, address))
+        .map(|(id, _)| id)
+        .collect();
+    if ids.is_empty() {
+        return Err(format!("no neighbor matches {wanted:?}"));
+    }
+    Ok(Some(ids))
+}

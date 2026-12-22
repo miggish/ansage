@@ -21,6 +21,7 @@
 //! {"cmd":"reload_status"}                confirmation timer, outcome and disk comparison
 //! {"cmd":"doctor"}                       session, RIB and kernel status
 //! {"cmd":"watch","neighbor":"10.0.0.1"}  the summary, then one line per event
+//! {"cmd":"history","prefix":"192.0.2.0/24","since":"10m"}    past events
 //! {"cmd":"restart","dry_run":true}       what a restart would do per neighbor
 //! {"cmd":"restart","force":false}        end the sessions so neighbors with
 //!                                         Graceful Restart keep our routes, exit 75
@@ -50,7 +51,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{Community, LargeCommunityValue, NeighborRole},
-    history::Kind,
+    history::{ItemJson, Kind},
     peer::status::{CounterSnapshot, NeighborInfo, PeerStatus, Timestamp},
     rib::{LOCAL, PeerRibStatus, RouteInfo, SourceId, Stats, TestQuery, TestRoute, Trace},
 };
@@ -169,6 +170,8 @@ pub enum Request {
     /// the summary first, then `{"ok": EVENT}` for each until the client
     /// closes the connection.
     Watch(WatchRequest),
+    /// Past events.
+    History(HistoryRequest),
     /// Exit for a restart (status 75) so that neighbors with Graceful
     /// Restart keep our routes. Refused when an Established neighbor would
     /// drop them (no Graceful Restart) or nothing would start ansage again
@@ -200,18 +203,52 @@ pub enum Request {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchRequest {
+    /// Only events of exactly this prefix, or of the prefixes containing
+    /// this address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
     /// Only events of neighbors matching this ID, address or address:port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neighbor: Option<String>,
     /// Only these types.
     #[serde(default, rename = "types", skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<Kind>,
+    /// Also learned routes. Implied by `prefix` and by a type that only
+    /// they have.
+    #[serde(default)]
+    pub routes: bool,
 }
 
-/// Events a reader did not get, in place of them.
+/// Past events; learned routes are always included.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryRequest {
+    /// Like [`WatchRequest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neighbor: Option<String>,
+    #[serde(default, rename = "types", skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<Kind>,
+    /// How long ago ("10m"), or a UTC time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// At most this many of the newest events (default 1000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// Reply to `history`.
 #[derive(Debug, Clone, Serialize)]
-pub struct GapJson {
-    pub gap: u64,
+pub struct HistoryReply {
+    /// Start of the daemon.
+    pub started: Timestamp,
+    pub now: Timestamp,
+    /// There are older events than `limit` allowed.
+    pub more: bool,
+    /// Oldest first.
+    pub events: Vec<ItemJson>,
 }
 
 /// `ansage test`: with `from`, a route that neighbor could send for the
@@ -718,7 +755,7 @@ impl RouteJson {
     }
 }
 
-fn segments(segments: &[ansage_bgp::wire::AsSegment]) -> Vec<Segment> {
+pub fn segments(segments: &[ansage_bgp::wire::AsSegment]) -> Vec<Segment> {
     segments
         .iter()
         .map(|s| Segment {

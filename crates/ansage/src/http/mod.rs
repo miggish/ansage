@@ -4,7 +4,8 @@
 //!
 //! A deliberately small HTTP/1.1 responder: `GET /metrics` (any query
 //! string) gets the text exposition format, `GET /api/summary`, `/api/peers`
-//! (`?peer=`), `/api/rib` (`?prefix=` or `?family=&limit=`) and `/api/fib`
+//! (`?peer=`), `/api/rib` (`?prefix=` or `?family=&limit=`), `/api/history`
+//! (`?prefix=&neighbor=&type=&since=&until=&limit=`) and `/api/fib`
 //! the control socket's JSON (read-only, for a dashboard), `GET /` a
 //! pointer, anything else 404 or 405. One request per connection, then close.
 
@@ -23,8 +24,8 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
-use crate::control::{self, Context};
-use api::{ApiError, api_request};
+use crate::control::{self, Context, events::watch_filter};
+use api::{ApiError, api_request, stream_request};
 use events::events;
 
 /// Scrapes served at the same time; more are refused.
@@ -91,10 +92,22 @@ async fn serve(
     let (status, content_type, body) = if method == "GET" && path == "/api/events" {
         match streams.clone().try_acquire_owned() {
             Ok(stream_slot) => {
-                drop(slot);
-                let result = events(&mut stream, ctx, shutdown).await;
-                drop(stream_slot);
-                return result;
+                let query = target.split_once('?').map_or("", |(_, query)| query);
+                let filter = match stream_request(query) {
+                    Ok(None) => Ok(None),
+                    Ok(Some(request)) => watch_filter(ctx, &request).map(Some),
+                    Err(ApiError::Bad(err)) => Err(err),
+                    Err(ApiError::NotFound) => Err("not found".into()),
+                };
+                match filter {
+                    Ok(filter) => {
+                        drop(slot);
+                        let result = events(&mut stream, ctx, filter, shutdown).await;
+                        drop(stream_slot);
+                        return result;
+                    }
+                    Err(err) => ("400 Bad Request", JSON, error_json(&err)),
+                }
             }
             Err(_) => (
                 "503 Service Unavailable",
@@ -135,7 +148,7 @@ pub(crate) async fn route(
         "/" => (
             "200 OK",
             "text/plain; charset=utf-8",
-            "ansage: metrics at /metrics; JSON at /api/summary, /api/peers, /api/rib, /api/fib, /api/events (SSE)\n"
+            "ansage: metrics at /metrics; JSON at /api/summary, /api/peers, /api/rib, /api/fib, /api/history, /api/events (SSE)\n"
                 .to_string(),
         ),
         _ => match path

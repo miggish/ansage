@@ -9,6 +9,8 @@ description: A session does not come up, a prefix is not announced, a command ca
 ansage doctor                    # session, export and kernel checks
 ansage show summary              # one line per neighbor: state, since when, prefixes
 ansage show peer 10.0.0.1        # last error, last down, negotiated capabilities, counters
+ansage history 203.0.113.0/24    # what happened to a prefix, and why
+ansage watch                     # the same as it happens
 journalctl -u ansage -f          # the log
 ```
 

@@ -21,6 +21,17 @@ pub struct Filter {
     pub rules: Vec<Rule>,
 }
 
+/// Why a filter for "import" or "export" rejected a route: `rule`, or none
+/// matched.
+pub fn rejected(rule: Option<usize>, direction: &str) -> &'static str {
+    match (rule.is_some(), direction) {
+        (true, "import") => "rejected by the import filter",
+        (false, "import") => "no rule of the import filter matches",
+        (true, _) => "rejected by the export filter",
+        (false, _) => "no rule of the export filter matches",
+    }
+}
+
 impl Filter {
     /// The first rule that matches `route`, by index.
     pub fn first_match(&self, route: &RouteView) -> Option<usize> {

@@ -201,11 +201,7 @@ impl Rib {
                 };
                 let verdict = filter.verdict(&view);
                 let Some(rule) = verdict.rule.filter(|_| verdict.accept) else {
-                    let reason = if verdict.rule.is_some() {
-                        "rejected by the import filter"
-                    } else {
-                        "no rule of the import filter matches"
-                    };
+                    let reason = policy::rejected(verdict.rule, "import");
                     trace.import = Some(rejected(reason, verdict.rule));
                     return Ok(trace);
                 };

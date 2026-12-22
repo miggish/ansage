@@ -1,8 +1,8 @@
-// Linux loopback benchmark. Run with just replay [ipv4 ipv6 cycles].
+// Linux loopback benchmark. Run with just replay [ipv4 ipv6 cycles route_events].
 import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync } from "node:fs";
 import { cpus } from "node:os";
 
-const [ipv4 = 100000, ipv6 = 50000, cycles = 5] = process.argv.slice(2).map(Number);
+const [ipv4 = 100000, ipv6 = 50000, cycles = 5, routeEvents] = process.argv.slice(2).map(Number);
 if (![ipv4, ipv6, cycles].every(n => Number.isSafeInteger(n) && n >= 0)
     || Math.max(ipv4, ipv6) > 1048576 || !cycles || !(ipv4 + ipv6)) {
     throw Error("Expected 0..1048576 routes per family, at least one route and positive cycles");
@@ -53,8 +53,8 @@ port = ${port}
 asn = 64501
 import = "all"
 export = "none"
-`);
-    console.error(cpus()[0].model, { ipv4, ipv6, cycles });
+${routeEvents === undefined ? "" : `[history]\nroute_events = ${routeEvents}\n`}`);
+    console.error(cpus()[0].model, { ipv4, ipv6, cycles, routeEvents });
     console.log("cycle,load_ms,clear_ms,loaded_kib,peak_kib,threads,fds,idle_kib,idle_threads,idle_fds");
     let start = performance.now();
     const daemon = launch("daemon", [bin + "/ansage", "-c", dir + "/config"]);

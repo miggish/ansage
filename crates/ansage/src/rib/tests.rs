@@ -2408,7 +2408,7 @@ fn own_prefix_changes_name_their_source() {
     use crate::history::{Data, Filter, Item, Log};
     let (v4, v6) = (p("192.0.2.0/24"), p("2001:db8::/32"));
     let mut rib = rib(None);
-    let log = Log::new(100);
+    let log = Log::new(100, 100);
     let mut cursor = log.end();
     rib.attach_log(log.clone());
     let now = Instant::now();
@@ -2445,4 +2445,155 @@ fn own_prefix_changes_name_their_source() {
             (false, v6, Source::Rollback),
         ]
     );
+}
+
+/// The events `f` causes, as `ansage watch --json` shows them.
+fn events(rib: &mut Rib, f: impl FnOnce(&mut Rib)) -> Vec<serde_json::Value> {
+    use crate::history::{Filter, ItemJson, Log};
+    let log = Log::new(100, 100);
+    rib.attach_log(log.clone());
+    let mut cursor = log.end();
+    f(rib);
+    let names =
+        HashMap::from([1, 2].map(|id: SourceId| (id, format!("10.0.0.{id}:179").parse().unwrap())));
+    log.read(&mut cursor, &Filter::default())
+        .items
+        .iter()
+        .map(|item| {
+            let mut json = serde_json::to_value(ItemJson::new(item, &names, true)).unwrap();
+            for key in ["seq", "at", "neighbor_id"] {
+                json.as_object_mut().unwrap().remove(key);
+            }
+            json
+        })
+        .collect()
+}
+
+#[test]
+fn events_trace_a_failover_to_the_other_neighbor() {
+    use serde_json::json;
+    for (prefix, v6) in [("203.0.113.0/24", false), ("2001:db8:5::/48", true)] {
+        let route = |path: &[u32]| {
+            let mut update = learned(path, if v6 { &[] } else { &["203.0.113.0/24"] });
+            if v6 {
+                let next_hop = NextHop::V6 {
+                    global: "2001:db8:ff::2".parse().unwrap(),
+                    link_local: None,
+                };
+                update.attrs.retain(|a| !matches!(a, PathAttr::NextHop(_)));
+                update.mp_reach = learned_v6(next_hop, prefix).mp_reach;
+            }
+            update
+        };
+        let via = if v6 { "2001:db8:ff::2" } else { "127.0.0.2" };
+        let path = |asns: &[u32]| json!([{"type": "sequence", "asns": asns}]);
+        let mut rib = rib(None);
+        let (up1, _rx1) = up(1, 64501);
+        let (up2, _rx2) = up(2, 64502);
+        run(&mut rib, vec![up1, up2]);
+        let seen = events(&mut rib, |rib| {
+            let update = |peer, path: &[u32]| RibMsg::Update {
+                peer,
+                update: route(path),
+            };
+            run(
+                rib,
+                vec![
+                    update(1, &[64501]),
+                    update(2, &[64502, 3356]),
+                    // Sent again unchanged: no news.
+                    update(2, &[64502, 3356]),
+                    RibMsg::Down {
+                        peer: 1,
+                        retain: None,
+                    },
+                ],
+            );
+        });
+        assert_eq!(
+            seen,
+            [
+                json!({"type": "learned", "prefix": prefix, "neighbor": "10.0.0.1",
+                    "as_path": path(&[64501]), "next_hop": via}),
+                json!({"type": "best", "prefix": prefix, "to": "10.0.0.1",
+                    "as_path": path(&[64501]), "next_hop": via}),
+                json!({"type": "learned", "prefix": prefix, "neighbor": "10.0.0.2",
+                    "as_path": path(&[64502, 3356]), "next_hop": via}),
+                json!({"type": "lost", "prefix": prefix, "neighbor": "10.0.0.1",
+                    "reason": "session down"}),
+                json!({"type": "best", "prefix": prefix, "from": "10.0.0.1", "to": "10.0.0.2",
+                    "as_path": path(&[64502, 3356]), "next_hop": via}),
+            ]
+        );
+    }
+}
+
+#[test]
+fn events_say_why_a_route_is_rejected() {
+    let mut rib = rib(None);
+    let (up1, _rx1) = up(1, 64501);
+    run(&mut rib, vec![up1]);
+    let seen = events(&mut rib, |rib| {
+        for path in [&[64501][..], &[64501, LOCAL_ASN]] {
+            let update = learned(path, &["203.0.113.0/24"]);
+            run(rib, vec![RibMsg::Update { peer: 1, update }]);
+        }
+    });
+    let types: Vec<_> = seen.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(types, ["learned", "best", "rejected", "lost", "best"]);
+    assert_eq!(seen[2]["reason"], "AS loop");
+    assert_eq!(seen[2]["as_path"][0]["asns"][1], LOCAL_ASN);
+    assert_eq!(seen[3]["reason"], "replaced by a rejected route");
+}
+
+#[test]
+fn events_show_what_each_neighbor_was_sent() {
+    let mut rib = rib(None);
+    let (up1, _rx1) = up(1, 64501);
+    run(&mut rib, vec![up1]);
+    run(&mut rib, vec![RibMsg::Ready { peer: 1 }]);
+    let cause = Source::Control.into();
+    let seen = events(&mut rib, |rib| {
+        rib.own(false, vec![p("192.0.2.0/24")], None, &cause);
+        rib.own(true, vec![p("2001:db8:7::/48")], None, &cause);
+        run(rib, vec![]);
+    });
+    let sent: Vec<_> = seen
+        .iter()
+        .filter(|e| ["sent", "unsent"].contains(&e["type"].as_str().unwrap()))
+        .map(|e| (&e["type"], &e["prefix"], &e["neighbor"], &e["reason"]))
+        .collect();
+    assert_eq!(sent.len(), 2, "{seen:?}");
+    let find = |kind: &str| sent.iter().find(|e| e.0 == kind).unwrap();
+    assert_eq!(*find("sent").1, "2001:db8:7::/48");
+    assert_eq!(*find("sent").3, "export own");
+    assert_eq!(*find("unsent").1, "192.0.2.0/24");
+    assert_eq!(*find("unsent").2, "10.0.0.1");
+    assert_eq!(*find("unsent").3, "no route");
+}
+
+#[test]
+fn a_flapping_neighbor_cannot_push_out_events_of_own_prefixes() {
+    use crate::history::{Filter, Kind, Log};
+    let mut rib = rib(None);
+    let (up1, _rx1) = up(1, 64501);
+    run(&mut rib, vec![up1]);
+    let log = Log::new(4, 4);
+    rib.attach_log(log.clone());
+    let own = "192.0.2.0/24";
+    rib.own(false, vec![p(own)], None, &Source::Control.into());
+    for _ in 0..20 {
+        let update = learned(&[64501], &[own]);
+        run(&mut rib, vec![RibMsg::Update { peer: 1, update }]);
+        let update = Update {
+            withdrawn: vec![own.parse().unwrap()],
+            ..Update::default()
+        };
+        run(&mut rib, vec![RibMsg::Update { peer: 1, update }]);
+    }
+    let filter = Filter {
+        kinds: vec![Kind::Withdraw],
+        ..Filter::default()
+    };
+    assert_eq!(log.newest(&filter, 10).items.len(), 1);
 }

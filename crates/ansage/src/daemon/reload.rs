@@ -138,6 +138,9 @@ impl Daemon {
             let families = RibMsg::InstallFamilies(kernel.install_families());
             let _ = self.rib.send(families).await;
         }
+        if let Some(history) = &plan.history {
+            self.log.set_limits(history.events, history.route_events);
+        }
         if let Some(secs) = plan.max_prefix_restart {
             let restart = Duration::from_secs(secs);
             let _ = self.rib.send(RibMsg::MaxPrefixRestart(restart)).await;
@@ -482,7 +485,7 @@ asn=64502",
             .collect();
         let (rib, rx) = mpsc::channel(16);
         let daemon = Daemon {
-            log: crate::history::Log::new(10),
+            log: crate::history::Log::new(10, 10),
             recovery: Some(store),
             path,
             config,
@@ -565,7 +568,7 @@ asn=64502",
         for recover in [true, false] {
             let (rib, mut rx) = mpsc::channel(1);
             let mut daemon = Daemon {
-                log: crate::history::Log::new(10),
+                log: crate::history::Log::new(10, 10),
                 recovery: None,
                 path: path.clone(),
                 config: toml::from_str(base).unwrap(),

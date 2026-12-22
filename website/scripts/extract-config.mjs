@@ -26,7 +26,7 @@ function defaultFn(name) {
 	);
 	if (!m) return undefined;
 	const body = m[1].replace(/\.into\(\)$/, "");
-	if (/^\d+$/.test(body)) return Number(body);
+	if (/^[\d_]+$/.test(body)) return Number(body.replaceAll("_", ""));
 	return known[body];
 }
 
@@ -95,7 +95,7 @@ const sections = [
 		title: "Global settings",
 		table: null,
 		fields: struct("Config").filter(
-			(f) => !["kernel", "neighbor", "filter"].includes(f.name),
+			(f) => !["kernel", "history", "neighbor", "filter"].includes(f.name),
 		),
 	},
 	{
@@ -109,6 +109,12 @@ const sections = [
 		title: "[kernel]",
 		table: "kernel",
 		fields: struct("Kernel"),
+	},
+	{
+		id: "history",
+		title: "[history]",
+		table: "history",
+		fields: struct("History"),
 	},
 	{
 		id: "filter",

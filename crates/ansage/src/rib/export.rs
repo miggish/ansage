@@ -14,7 +14,10 @@ use super::{
     pool::AttrId,
     table::{Change, LOCAL, Route, SourceId},
 };
-use crate::policy::{self, Export, RouteView};
+use crate::{
+    history::Data,
+    policy::{self, Export, RouteView},
+};
 
 /// 0.0.0.0/0 and ::/0, for `default_route`.
 pub(super) fn default_routes() -> [Prefix; 2] {
@@ -181,13 +184,27 @@ impl Rib {
     /// The best route of `prefix` changed: re-evaluate it for every peer
     /// whose export could be affected.
     pub(super) fn mark_dirty(&mut self, prefix: Prefix, change: Change) {
-        let local = |route: Option<Route>| route.is_some_and(|r| r.source == LOCAL);
+        let source = |route: Option<Route>| route.map(|r| r.source);
+        let (from, to) = (source(change.before), source(change.after));
+        let local = |route: Option<Route>| source(route) == Some(LOCAL);
         let learned = |route: Option<Route>| route.is_some_and(|r| r.source != LOCAL);
         let involves_local = local(change.before) || local(change.after);
         if let Some(fib) = &mut self.fib
             && (learned(change.before) || learned(change.after))
         {
             fib.dirty.insert(prefix);
+        }
+        // Our own prefix without another route: its announce or withdraw event
+        // says the same.
+        let only_own = matches!((from, to), (None, Some(LOCAL)) | (Some(LOCAL), None));
+        if from != to && !only_own {
+            let attrs = change.after.and_then(|r| self.pool.event_attrs(r.attrs));
+            let data = Data::Best { from, to, attrs };
+            if involves_local {
+                self.log.record(Some(prefix), None, data);
+            } else {
+                self.log.record_route(prefix, None, data);
+            }
         }
         for state in self.peers.values_mut() {
             let dirty = match &state.settings.export {
@@ -219,16 +236,15 @@ impl Rib {
         }
     }
 
-    /// The attributes (without NEXT_HOP) `peer` gets `prefix` with, if it
-    /// gets it at all.
-    pub(super) fn outgoing(&self, peer: SourceId, prefix: Prefix) -> Option<Vec<PathAttr>> {
-        let state = self.peers.get(&peer)?;
+    /// What `peer` gets for `prefix`, and whether that is our own route.
+    fn outgoing(&self, state: &PeerState, prefix: Prefix) -> (Decision, bool) {
         let best = match prefix {
             Prefix::V4(p) => self.v4.best(&p),
             Prefix::V6(p) => self.v6.best(&p),
         };
-        self.decide(peer, &state.settings, SessionView::of(state), prefix, best)
-            .attrs
+        let session = SessionView::of(state);
+        let decision = self.decide(state.up.peer, &state.settings, session, prefix, best);
+        (decision, best.is_some_and(|r| r.source == LOCAL))
     }
 
     /// Whether and how `peer` (with `settings`, on `session`) gets `prefix`
@@ -295,11 +311,7 @@ impl Rib {
             if !verdict.accept {
                 return Decision {
                     attrs: None,
-                    reason: if verdict.rule.is_some() {
-                        "rejected by the export filter"
-                    } else {
-                        "no rule of the export filter matches"
-                    },
+                    reason: policy::rejected(verdict.rule, "export"),
                     rule: verdict.rule,
                 };
             }
@@ -360,12 +372,17 @@ impl Rib {
                 break;
             }
             let take: Vec<Prefix> = state.out.dirty.keys().take(EXPORT_BATCH).copied().collect();
-            let decided: Vec<(Prefix, Option<Vec<PathAttr>>)> = take
+            let decided: Vec<(Prefix, (Decision, bool))> = take
                 .into_iter()
-                .map(|prefix| (prefix, self.outgoing(peer, prefix)))
+                .map(|prefix| (prefix, self.outgoing(state, prefix)))
                 .collect();
             let state = self.peers.get_mut(&peer).expect("checked");
-            for (prefix, wanted) in decided {
+            for (prefix, (decision, own)) in decided {
+                let Decision {
+                    attrs: wanted,
+                    reason,
+                    rule,
+                } = decision;
                 let refresh = matches!(
                     state.out.dirty.remove(&prefix),
                     Some(PendingExport::Refresh)
@@ -383,10 +400,31 @@ impl Rib {
                     Some(id) => {
                         groups.entry(id).or_default().push(prefix);
                         state.out.advertised.insert(prefix, id);
+                        if wanted != current {
+                            let attrs = self.pool.event_attrs(id);
+                            let data = Data::Sent {
+                                reason,
+                                rule,
+                                attrs,
+                            };
+                            if own {
+                                state.out.own.insert(prefix);
+                                self.log.record(Some(prefix), Some(peer), data);
+                            } else {
+                                state.out.own.remove(&prefix);
+                                self.log.record_route(prefix, Some(peer), data);
+                            }
+                        }
                     }
                     None => {
                         batch.withdraw.push(prefix);
                         state.out.advertised.remove(&prefix);
+                        let data = Data::Unsent { reason, rule };
+                        if state.out.own.remove(&prefix) {
+                            self.log.record(Some(prefix), Some(peer), data);
+                        } else {
+                            self.log.record_route(prefix, Some(peer), data);
+                        }
                     }
                 }
                 if let Some(old) = current {
