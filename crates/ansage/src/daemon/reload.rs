@@ -40,38 +40,38 @@ impl Daemon {
         mut plan: Plan,
         mode: PrefixReload,
     ) -> Result<Plan, String> {
-        if plan.is_empty() {
+        if plan.is_empty() && self.stopped.is_empty() {
             self.config = new;
             return Ok(plan);
         }
 
         // Stop removed and changed neighbors, all at once.
         let cease = |subcode| Notification::new(error_code::CEASE, subcode, Bytes::new());
+        let mut restart = std::mem::take(&mut self.stopped);
         let mut stopping = Vec::new();
         let mut remaining = Vec::new();
         for peer in std::mem::take(&mut self.peers) {
             let key = peer.neighbor.socket_addr();
             if plan.removed.contains(&key) {
                 peer.request_stop(StopRequest::Cease(cease(cease_subcode::PEER_DECONFIGURED)));
-                stopping.push((peer, None));
+                if mode == PrefixReload::Trial {
+                    self.stopped
+                        .insert(key, (peer.id, peer.handle.status.borrow().disabled));
+                }
+                stopping.push(peer);
             } else if plan.restarted.contains(&key) {
                 peer.request_stop(StopRequest::Cease(cease(
                     cease_subcode::OTHER_CONFIGURATION_CHANGE,
                 )));
-                let disabled = peer.handle.status.borrow().disabled;
-                stopping.push((peer, Some(disabled)));
+                restart.insert(key, (peer.id, peer.handle.status.borrow().disabled));
+                stopping.push(peer);
             } else {
                 remaining.push(peer);
             }
         }
-        let mut restart = Vec::new();
-        for (peer, restart_disabled) in stopping {
-            let (id, address) = (peer.id, peer.neighbor.socket_addr());
+        for peer in stopping {
             self.forget(&peer).await;
             peer.join().await;
-            if let Some(disabled) = restart_disabled {
-                restart.push((address, id, disabled));
-            }
         }
 
         self.config = new;
@@ -99,8 +99,8 @@ impl Daemon {
                 peers.push(peer);
                 continue;
             }
-            let (id, disabled) = match restart.iter().find(|(k, _, _)| *k == key) {
-                Some(&(_, id, disabled)) => (id, disabled),
+            let (id, disabled) = match restart.remove(&key) {
+                Some(state) => state,
                 None => {
                     self.next_id += 1;
                     (self.next_id, false)
@@ -115,7 +115,17 @@ impl Daemon {
                 .await;
             match self.spawn(id, &neighbor, disabled) {
                 Ok(peer) => peers.push(peer),
-                Err(err) => failed.push(format!("{key}: {err}")),
+                Err(err) => {
+                    self.stopped.insert(key, (id, disabled));
+                    let _ = self
+                        .rib
+                        .send(RibMsg::PeerSettings {
+                            peer: id,
+                            settings: None,
+                        })
+                        .await;
+                    failed.push(format!("{key}: {err}"));
+                }
             }
         }
         self.peers = peers;
@@ -339,6 +349,7 @@ impl Reloads {
                         .map_err(|err| format!("cannot clear recovery state: {err}"))?;
                 }
                 permit.send(RibMsg::ConfirmOwn);
+                daemon.stopped.clear();
                 self.pending = None;
                 self.record("confirmed", None);
                 info!("reload confirmed");
@@ -362,6 +373,7 @@ impl Reloads {
             }
             ReloadAction::Apply => {
                 let (config, changes) = daemon.prepare_reload()?;
+                let retrying = !daemon.stopped.is_empty();
                 let applied = reload_logged(daemon, config, changes, PrefixReload::Apply)
                     .await
                     .inspect_err(|err| self.record("apply_failed", Some(err.clone())))?;
@@ -374,7 +386,7 @@ impl Reloads {
                         message
                     })?;
                 }
-                if recovered || !applied.is_empty() {
+                if retrying || recovered || !applied.is_empty() {
                     self.record("applied", None);
                 }
                 Ok(json!(applied))
@@ -384,11 +396,10 @@ impl Reloads {
                 if changes.is_empty() {
                     return Err("no changes to confirm".into());
                 }
-                // Restoring removed neighbors allocates fresh IDs as well.
-                if usize::from(daemon.next_id) + changes.added.len() + changes.removed.len()
-                    >= usize::from(SourceId::MAX)
-                {
-                    return Err("not enough neighbor IDs for rollback; restart ansage".into());
+                if !daemon.stopped.is_empty() {
+                    return Err(
+                        "retry failed peers with an ordinary reload before starting a trial".into(),
+                    );
                 }
                 if let Some(store) = &mut daemon.recovery {
                     store.save(&daemon.config).map_err(|err| {
@@ -437,6 +448,108 @@ mod tests {
     use super::*;
     use tokio::sync::mpsc;
 
+    use crate::daemon::{Exit, recovery::Store};
+
+    fn missing_peers(name: &str) -> (Daemon, mpsc::Receiver<RibMsg>) {
+        let root = std::env::temp_dir().join(format!("ansage-{name}-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("router.toml");
+        std::fs::write(
+            &path,
+            "asn=64500
+router_id='192.0.2.1'
+[[neighbor]]
+address='127.0.0.2'
+asn=64501
+[[neighbor]]
+address='::1'
+asn=64502",
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        let mut store = Store::open(root.join("state"), &path).unwrap();
+        store.save(&config).unwrap();
+        // A failed rollback installed the old config but could not start
+        // either peer. Both were disabled before the trial.
+        let stopped = config
+            .neighbors
+            .iter()
+            .zip([1, 2])
+            .map(|(n, id)| (n.socket_addr(), (id, true)))
+            .collect();
+        let (rib, rx) = mpsc::channel(16);
+        let daemon = Daemon {
+            recovery: Some(store),
+            path,
+            config,
+            peers: Vec::new(),
+            stopped,
+            next_id: 2,
+            rib,
+            fib: None,
+            listeners: Vec::new(),
+            listen_neighbors: crate::peer::listen::neighbors(Vec::new()),
+            handles: Default::default(),
+        };
+        (daemon, rx)
+    }
+
+    async fn assert_disabled(daemon: &Daemon) {
+        assert_eq!(daemon.peers.len(), 2);
+        for peer in &daemon.peers {
+            let mut status = peer.handle.status.clone();
+            tokio::time::timeout(Duration::from_secs(1), status.wait_for(|s| s.disabled))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_restores_disabled_peers_and_confirmation_forgets_them() {
+        let (mut daemon, _rx) = missing_peers("timeout");
+        let mut reloads = Reloads::default();
+        reloads
+            .dispatch(&mut daemon, ReloadAction::Apply)
+            .await
+            .unwrap();
+        assert_disabled(&daemon).await;
+        std::fs::write(&daemon.path, "asn=64500\nrouter_id='192.0.2.1'\n").unwrap();
+        let trial = || ReloadAction::Timed(30u32.try_into().unwrap());
+        reloads.dispatch(&mut daemon, trial()).await.unwrap();
+        assert!(daemon.peers.is_empty());
+        reloads.expire(&mut daemon).await;
+        assert_eq!(reloads.outcome, Some("timed_out_rolled_back"));
+        assert_disabled(&daemon).await;
+
+        reloads.dispatch(&mut daemon, trial()).await.unwrap();
+        reloads
+            .dispatch(&mut daemon, ReloadAction::Confirm)
+            .await
+            .unwrap();
+        assert!(daemon.peers.is_empty());
+        assert!(daemon.stopped.is_empty());
+        std::fs::remove_dir_all(daemon.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn unchanged_reload_retries_missing_peers_before_clearing_recovery() {
+        let (mut daemon, _rx) = missing_peers("retry");
+        let mut reloads = Reloads::default();
+        reloads.record("rollback_failed", Some("listener unavailable".into()));
+        reloads
+            .dispatch(&mut daemon, ReloadAction::Apply)
+            .await
+            .unwrap();
+        assert_disabled(&daemon).await;
+        assert!(daemon.stopped.is_empty());
+        assert_eq!(daemon.next_id, 2);
+        assert!(!daemon.recovery.as_ref().unwrap().saved());
+        assert_eq!(reloads.outcome, Some("applied"));
+        daemon.stop_all(Exit::Stopped).await;
+        std::fs::remove_dir_all(daemon.path.parent().unwrap()).unwrap();
+    }
+
     #[tokio::test]
     async fn failed_timed_apply_reports_recovery_result() {
         let base = "asn = 64500\nrouter_id = '192.0.2.1'\n";
@@ -452,6 +565,7 @@ mod tests {
                 path: path.clone(),
                 config: toml::from_str(base).unwrap(),
                 peers: Vec::new(),
+                stopped: Default::default(),
                 next_id: 0,
                 rib,
                 fib: None,

@@ -640,6 +640,17 @@ scn_O15() {
     srv_c_conf o15
     on srv-c ansage reload
     wait_until 5 prefix_absent "$v4"
+
+    on srv-c ansage peer 10.201.0.2 disable
+    wait_until 5 peer_disabled_o15
+    srv_c_conf o15 r1=0
+    on srv-c ansage reload --confirm-within 30s
+    on srv-c ansage rollback
+    wait_until 5 peer_disabled_o15
+}
+
+peer_disabled_o15() {
+    [ "$(ansage_peer srv-c 10.201.0.2 .status.disabled)" = true ]
 }
 
 scenario O16 default - "rollback preserves health withdrawals, lease deadlines and newer runtime changes"

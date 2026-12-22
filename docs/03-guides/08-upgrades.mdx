@@ -19,7 +19,17 @@ neighbor), ansage and its neighbors use Graceful Restart (RFC 4724) with the N b
 Before an upgrade, finish any pending timed reload. If `ansage reload --status`
 shows a saved configuration, [reconcile the file](/docs/guides/reload#recovery-after-a-restart)
 first. The upgrade checks the operator’s file. An older binary can ignore
-the saved configuration entirely.
+the saved configuration entirely. A successful ordinary reload, including
+SIGHUP, applies the operator’s file and clears saved recovery.
+
+A live rollback preserves newer health checks. A process restart restores
+configuration only. Leases and runtime withdrawals end, so configured
+prefixes can return before health checks run. Keep health-managed prefixes
+out of the static list if they must start withdrawn.
+
+When upgrading from v0.5, install the new systemd unit and restart the
+service. Verify that `ansage reload --status` shows recovery enabled before
+starting a timed reload.
 
 ```sh
 ansage upgrade --dry-run                  # per neighbor: keeps or withdraws our routes

@@ -127,6 +127,12 @@ reload removes it from the file, rolling back restores the configuration
 without announcing the unhealthy service. Confirming discards the saved
 state. Use `ansage show summary` to check the current announcements.
 
+If a trial removes a disabled neighbor, live rollback brings it back
+disabled. If a peer fails to start during rollback, correct the underlying
+error and reconcile the file. An ordinary reload retries missing peers
+even when the file is unchanged. Check the result before starting another
+timed reload.
+
 Rollback restores the previous filters and lets BGP reconverge. It does
 not snapshot learned routes or peer sessions. Check daemon logs for
 automatic rollback failures and verify the resulting sessions and routes.

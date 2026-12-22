@@ -84,6 +84,8 @@ pub struct Daemon {
     config: Config,
     /// In config order.
     peers: Vec<Peer>,
+    /// Peers awaiting a retry after spawn failed, or removed during a trial.
+    stopped: std::collections::HashMap<SocketAddr, (SourceId, bool)>,
     next_id: SourceId,
     rib: mpsc::Sender<RibMsg>,
     fib: Option<FibHandle>,
@@ -136,6 +138,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         path: path.to_owned(),
         config,
         peers: Vec::new(),
+        stopped: Default::default(),
         next_id: 0,
         rib: rib_tx,
         fib,
