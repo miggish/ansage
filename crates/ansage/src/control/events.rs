@@ -1,6 +1,6 @@
 //! Requests for events: `history`, and the filters it shares with `watch`.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use super::{
     Context, DEFAULT_LIMIT, MAX_LIMIT,
@@ -8,13 +8,13 @@ use super::{
     proto::{HistoryReply, HistoryRequest, WatchRequest},
 };
 use crate::{
-    history::{Filter, Item, ItemJson, Match, time},
+    history::{Filter, Item, ItemJson, Match, Query, past, time},
     peer::status::Timestamp,
     rib::SourceId,
 };
 
 /// `private`: see [`crate::history::EventJson::new`].
-pub(super) fn history(
+pub(super) async fn history(
     ctx: &Context,
     request: &HistoryRequest,
     private: bool,
@@ -25,22 +25,58 @@ pub(super) fn history(
             .map(|text| time::parse(text, now))
             .transpose()
     };
-    let filter = Filter {
-        prefix: prefix(request.prefix.as_deref())?,
-        neighbors: neighbors(ctx, request.neighbor.as_deref())?,
-        kinds: request.kinds.clone(),
-        no_routes: false,
-        since: time(&request.since)?,
-        until: time(&request.until)?,
+    let (neighbors, addresses) = match request.neighbor.as_deref() {
+        Some(wanted) => past_neighbors(ctx, wanted)?,
+        None => (None, Vec::new()),
     };
-    let limit = request.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
-    let batch = ctx.log.newest(&filter, limit);
+    let query = Query {
+        filter: Filter {
+            prefix: prefix(request.prefix.as_deref())?,
+            neighbors,
+            kinds: request.kinds.clone(),
+            no_routes: false,
+            since: time(&request.since)?,
+            until: time(&request.until)?,
+        },
+        addresses,
+        limit: request.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
+        private,
+        started: ctx.started,
+    };
+    let (log, disk) = (ctx.log.clone(), ctx.disk.clone());
+    let past = tokio::task::spawn_blocking(move || past(&log, disk.as_ref(), &query))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| format!("reading the saved history: {err}"))?;
     Ok(HistoryReply {
         started: ctx.started,
         now,
-        more: batch.more,
-        events: items(ctx, &batch.items, private),
+        more: past.more,
+        events: past.items,
     })
+}
+
+/// The IDs and addresses that match. With saved events also an address that
+/// was a neighbor only before the last start.
+fn past_neighbors(
+    ctx: &Context,
+    wanted: &str,
+) -> Result<(Option<Vec<SourceId>>, Vec<String>), String> {
+    let old: Option<IpAddr> = wanted
+        .parse()
+        .ok()
+        .or_else(|| Some(wanted.parse::<SocketAddr>().ok()?.ip()));
+    let ids = match (neighbors(ctx, Some(wanted)), old) {
+        (Err(_), Some(_)) if ctx.disk.is_some() => Some(Vec::new()),
+        (ids, _) => ids?,
+    };
+    let names = ctx.log.neighbors();
+    let current = ids
+        .iter()
+        .flatten()
+        .filter_map(|id| Some(names.get(id)?.ip()));
+    let addresses = current.chain(old).map(|ip| ip.to_string()).collect();
+    Ok((ids, addresses))
 }
 
 pub(crate) fn watch_filter(ctx: &Context, request: &WatchRequest) -> Result<Filter, String> {

@@ -81,6 +81,12 @@ fn main() -> ExitCode {
                             n => format!(", {n} health-managed"),
                         }
                     );
+                    // The service has its own environment, so this cannot tell.
+                    if config.history.persist && std::env::var_os("ANSAGE_STATE_DIR").is_none() {
+                        eprintln!(
+                            "ansage: warning: [history] persist only works when the daemon runs with ANSAGE_STATE_DIR (the packaged service sets it)"
+                        );
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(err) => {

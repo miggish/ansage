@@ -42,12 +42,12 @@ use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
 };
-use tracing::{Instrument, error, info, info_span};
+use tracing::{Instrument, error, info, info_span, warn};
 
 use crate::{
     control::{self, ReloadRequest, RestartRequest},
     fib::{self, FibHandle},
-    history::Log,
+    history::{Disk, Log},
     http,
     peer::{
         listen,
@@ -90,6 +90,7 @@ pub struct Daemon {
     next_id: SourceId,
     rib: mpsc::Sender<RibMsg>,
     log: Log,
+    disk: Option<Disk>,
     fib: Option<FibHandle>,
     listeners: Vec<Arc<TcpListener>>,
     listen_neighbors: listen::Neighbors,
@@ -97,18 +98,25 @@ pub struct Daemon {
     handles: Arc<RwLock<Vec<PeerHandle>>>,
 }
 
+/// `persist` without a state directory.
+const NOT_SAVED: &str =
+    "[history] persist: ANSAGE_STATE_DIR is not set, so the history is not saved";
+
 /// Runs ansage with the config at `path` until SIGTERM, SIGINT or
 /// `ansage restart`.
 pub async fn run(path: &Path) -> Result<Exit, String> {
     crate::peer::crash::install();
     let started = Timestamp::now();
-    let recovery = std::env::var_os("ANSAGE_STATE_DIR")
+    let state_dir = std::env::var_os("ANSAGE_STATE_DIR")
         .filter(|dir| !dir.is_empty())
-        .map(|dir| recovery::Store::open(PathBuf::from(dir), path))
+        .map(PathBuf::from);
+    let recovery = state_dir
+        .clone()
+        .map(|dir| recovery::Store::open(dir, path))
         .transpose()?;
     let config = match &recovery {
         Some(store) if store.saved() => {
-            tracing::warn!(
+            warn!(
                 "starting from the pre-reload configuration; reconcile the file and run ansage reload"
             );
             store.load()?
@@ -118,6 +126,15 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
 
     let (rib_tx, rib_rx) = mpsc::channel(RIB_QUEUE);
     let log = Log::new(config.history.events, config.history.route_events);
+    // Like the control socket: ansage runs without it when it fails.
+    let disk = state_dir.and_then(|dir| {
+        Disk::start(&dir, log.clone(), config.history, started)
+            .inspect_err(|err| error!(%err, "cannot start saving the history"))
+            .ok()
+    });
+    if config.history.persist && disk.is_none() {
+        warn!("{NOT_SAVED}");
+    }
     // Before any session: missing rights end the start here.
     let fib = match &config.kernel {
         Some(kernel) => Some(fib::start(kernel.into(), rib_tx.downgrade(), log.clone())?),
@@ -146,6 +163,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         next_id: 0,
         rib: rib_tx,
         log,
+        disk: disk.clone(),
         fib,
         listeners,
         listen_neighbors: listen::neighbors(Vec::new()),
@@ -176,6 +194,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         // Weak: the RIB must still stop once the daemon is gone.
         rib: daemon.rib.downgrade(),
         log: daemon.log.clone(),
+        disk: disk.clone(),
         fib: daemon.fib.as_ref().map(FibHandle::sender),
         reload: Some(reload_tx),
         restart: Some(restart_tx),
@@ -263,6 +282,10 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
     let _ = rib.await;
     if let Some(fib) = fib {
         fib.stop(true).await;
+    }
+    // Last, so that the end of the sessions is saved too.
+    if let Some(disk) = disk {
+        let _ = tokio::task::spawn_blocking(move || disk.stop()).await;
     }
     Ok(exit)
 }

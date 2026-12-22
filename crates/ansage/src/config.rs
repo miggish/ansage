@@ -123,6 +123,21 @@ pub struct History {
     /// because loading a full table causes millions. 0 turns them off.
     #[serde(default = "default_route_events")]
     pub route_events: u32,
+    /// Also save events about sessions, operator actions and our own prefixes
+    /// to files in the state directory (`ANSAGE_STATE_DIR`), so that they
+    /// survive a restart.
+    #[serde(default)]
+    pub persist: bool,
+    /// With `persist`, also save events about learned routes. Loading a full
+    /// table writes hundreds of megabytes.
+    #[serde(default)]
+    pub persist_routes: bool,
+    /// The oldest files are deleted once all of them exceed this many MiB.
+    #[serde(default = "default_max_size_mb")]
+    pub max_size_mb: u32,
+    /// Files are deleted this many days after their last event.
+    #[serde(default = "default_max_days")]
+    pub max_days: u32,
 }
 
 impl Default for History {
@@ -130,6 +145,10 @@ impl Default for History {
         Self {
             events: default_events(),
             route_events: default_route_events(),
+            persist: false,
+            persist_routes: false,
+            max_size_mb: default_max_size_mb(),
+            max_days: default_max_days(),
         }
     }
 }
@@ -141,6 +160,17 @@ fn default_events() -> u32 {
 fn default_route_events() -> u32 {
     100_000
 }
+
+fn default_max_size_mb() -> u32 {
+    100
+}
+
+fn default_max_days() -> u32 {
+    30
+}
+
+/// `max_size_mb`: room for some files, and what a query can read in seconds.
+const MAX_SIZE_MB: std::ops::RangeInclusive<u32> = 10..=1000;
 
 /// Upper bound for the `[history]` limits: a query looks at every event while
 /// the routing tasks wait to record new ones.
@@ -750,6 +780,26 @@ impl Config {
                     "history: {name} must be at most {MAX_EVENTS}, got {limit}"
                 ));
             }
+        }
+        let history = &self.history;
+        if history.persist && history.events == 0 {
+            return invalid("history: persist needs events above 0".into());
+        }
+        if history.persist_routes && !(history.persist && history.route_events > 0) {
+            return invalid(
+                "history: persist_routes needs persist and route_events above 0".into(),
+            );
+        }
+        if !MAX_SIZE_MB.contains(&history.max_size_mb) {
+            return invalid(format!(
+                "history: max_size_mb must be between {} and {}, got {}",
+                MAX_SIZE_MB.start(),
+                MAX_SIZE_MB.end(),
+                history.max_size_mb
+            ));
+        }
+        if history.max_days == 0 {
+            return invalid("history: max_days must be at least 1".into());
         }
         if self.drain_time > MAX_DRAIN_TIME {
             return invalid(format!(
@@ -1524,6 +1574,30 @@ mod tests {
                 neighbor_with("")
             );
             assert!(parse(&text).is_err(), "{rule}");
+        }
+    }
+
+    #[test]
+    fn history_settings_that_cannot_work_are_refused() {
+        let config = |history: &str| {
+            let toml = format!("asn = 64500\nrouter_id = '192.0.2.1'\n[history]\n{history}\n");
+            Config::from_source(Path::new("test.toml"), toml).map_err(|err| err.to_string())
+        };
+        assert_eq!(config("").unwrap().history, History::default());
+        assert!(config("persist = true\npersist_routes = true").is_ok());
+        for (bad, why) in [
+            ("events = 1000001", "events must be at most"),
+            ("persist = true\nevents = 0", "persist needs events"),
+            ("persist_routes = true", "persist_routes needs persist"),
+            (
+                "persist = true\npersist_routes = true\nroute_events = 0",
+                "route_events above 0",
+            ),
+            ("max_size_mb = 9", "between 10 and 1000"),
+            ("max_days = 0", "at least 1"),
+        ] {
+            let err = config(bad).unwrap_err();
+            assert!(err.contains(why), "{bad}: {err}");
         }
     }
 }

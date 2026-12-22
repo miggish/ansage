@@ -2595,5 +2595,5 @@ fn a_flapping_neighbor_cannot_push_out_events_of_own_prefixes() {
         kinds: vec![Kind::Withdraw],
         ..Filter::default()
     };
-    assert_eq!(log.newest(&filter, 10).items.len(), 1);
+    assert_eq!(log.newest(&filter, 10, Default::default()).items.len(), 1);
 }

@@ -69,7 +69,7 @@ export interface HistoryReply {
     started: number;
     now: number;
     more: boolean;
-    events: Array<(EventJson | GapJson)>;
+    events: Array<(EventJson | GapJson | StartJson)>;
 }
 
 export interface EventJson {
@@ -98,6 +98,11 @@ export interface GapJson {
     gap: number;
     routes: boolean;
     before: number | null;
+}
+
+export interface StartJson {
+    started: number;
+    continued?: boolean;
 }
 
 export interface Stats {
@@ -222,6 +227,10 @@ export interface Kernel {
 export interface History {
     events: number;
     route_events: number;
+    persist: boolean;
+    persist_routes: boolean;
+    max_size_mb: number;
+    max_days: number;
 }
 
 export interface KernelReport {

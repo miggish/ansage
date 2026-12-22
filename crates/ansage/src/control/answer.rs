@@ -114,7 +114,9 @@ pub(super) async fn answer_user(
             json(TraceJson::new(&trace, name))
         }
         Request::Watch(_) => Err("watch answers with a stream, only on the control socket".into()),
-        Request::History(history) => json(super::events::history(ctx, &history, user.is_some())?),
+        Request::History(history) => {
+            json(super::events::history(ctx, &history, user.is_some()).await?)
+        }
         Request::Fib => json(ask_fib(ctx, FibQuery::Status).await?),
         Request::Reload => reload(ctx, ReloadAction::Apply).await,
         Request::ReloadStatus => {

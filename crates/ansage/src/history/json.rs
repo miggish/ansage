@@ -28,11 +28,24 @@ impl From<Gap> for GapJson {
     }
 }
 
+/// ansage started: events before it are from an earlier run, and `seq`
+/// counts from 1 again.
+#[derive(Debug, Clone, Serialize)]
+pub struct StartJson {
+    pub started: Timestamp,
+    /// Only in the files: not the start, but another file of the same run.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub continued: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum ItemJson {
     Event(Box<EventJson>),
+    /// An event from a file, as it was written.
+    Saved(serde_json::Map<String, serde_json::Value>),
     Gap(GapJson),
+    Start(StartJson),
 }
 
 impl ItemJson {

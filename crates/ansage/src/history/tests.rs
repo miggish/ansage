@@ -126,7 +126,7 @@ fn learned_routes_do_not_push_out_other_events() {
         log.record_route(p("203.0.113.0/24"), Some(1), Data::Lost("test"));
     }
     log.record(None, Some(1), up());
-    let all = log.newest(&Filter::default(), 100);
+    let all = log.newest(&Filter::default(), 100, Cursor::default());
     // The gap comes where the lost events were, not at the start.
     assert_eq!(seqs(&all), [1, 99, 100, 101, 102]);
     assert!(
@@ -145,7 +145,7 @@ fn learned_routes_do_not_push_out_other_events() {
         kinds: vec![Kind::Neighbor],
         ..Filter::default()
     };
-    assert_eq!(log.newest(&filter, 100).items.len(), 2);
+    assert_eq!(log.newest(&filter, 100, Cursor::default()).items.len(), 2);
     let mut cursor = Cursor {
         events: 0,
         routes: 0,
@@ -164,9 +164,9 @@ fn newest_keeps_the_order_and_says_when_there_is_more() {
         log.record(Some(p("192.0.2.0/24")), None, Data::Lost("a"));
         log.record_route(p("2001:db8::/32"), Some(i), Data::Lost("b"));
     }
-    let batch = log.newest(&Filter::default(), 4);
+    let batch = log.newest(&Filter::default(), 4, Cursor::default());
     assert_eq!((seqs(&batch), batch.more), (vec![3, 4, 5, 6], true));
-    let batch = log.newest(&Filter::default(), 6);
+    let batch = log.newest(&Filter::default(), 6, Cursor::default());
     assert_eq!((seqs(&batch).len(), batch.more), (6, false));
 }
 
@@ -177,9 +177,15 @@ fn a_smaller_limit_drops_the_oldest() {
         log.record(None, Some(1), up());
     }
     log.set_limits(2, 0);
-    assert_eq!(seqs(&log.newest(&Filter::default(), 100)), [9, 10]);
+    assert_eq!(
+        seqs(&log.newest(&Filter::default(), 100, Cursor::default())),
+        [9, 10]
+    );
     log.record_route(p("192.0.2.0/24"), None, Data::Lost("off"));
-    assert_eq!(seqs(&log.newest(&Filter::default(), 100)), [9, 10]);
+    assert_eq!(
+        seqs(&log.newest(&Filter::default(), 100, Cursor::default())),
+        [9, 10]
+    );
 }
 
 #[test]

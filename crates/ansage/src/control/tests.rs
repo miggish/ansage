@@ -70,6 +70,7 @@ fn context() -> (Arc<Context>, mpsc::Sender<RibMsg>, Vec<status::Reporter>) {
     }
     let ctx = Arc::new(Context {
         log,
+        disk: None,
         fib: None,
         asn: 64500,
         router_id: Ipv4Addr::new(203, 0, 113, 1),
@@ -829,20 +830,23 @@ async fn history_over_the_socket_and_http() {
         let events = events.as_array().unwrap();
         events
             .iter()
-            .map(|e| e["type"].as_str().unwrap().into())
+            .map(|e| e["type"].as_str().unwrap_or("start").into())
             .collect()
     };
     let all = ask(r#"{"cmd":"history"}"#).await;
     let (events, more) = (&all["ok"]["events"], &all["ok"]["more"]);
-    assert_eq!(types(events), ["announce", "neighbor", "lost", "withdraw"]);
     assert_eq!(
-        (more, &events[3]["user"]),
+        types(events),
+        ["start", "announce", "neighbor", "lost", "withdraw"]
+    );
+    assert_eq!(
+        (more, &events[4]["user"]),
         (&Value::from(false), &Value::from(1000))
     );
 
     let one =
         ask(r#"{"cmd":"history","prefix":"2001:db8:5::1","neighbor":"10.0.0.2","since":"1h"}"#);
-    assert_eq!(types(&one.await["ok"]["events"]), ["lost"]);
+    assert_eq!(types(&one.await["ok"]["events"]), ["start", "lost"]);
     let two = ask(r#"{"cmd":"history","types":["withdraw","announce"],"limit":1}"#).await;
     assert_eq!(types(&two["ok"]["events"]), ["withdraw"]);
     assert_eq!(two["ok"]["more"], true);
@@ -858,8 +862,8 @@ async fn history_over_the_socket_and_http() {
     .await;
     assert_eq!(status, "200 OK", "{body}");
     let reply: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(reply["events"][0]["reason"], "disk full");
-    assert!(reply["events"][0].get("user").is_none());
+    assert_eq!(reply["events"][1]["reason"], "disk full");
+    assert!(reply["events"][1].get("user").is_none());
     for bad in ["type=nope", "limit=x", "foo=1", "since=soon"] {
         let (status, _, _) = crate::http::route(&ctx, "GET", &format!("/api/history?{bad}")).await;
         assert_eq!(status, "400 Bad Request", "{bad}");

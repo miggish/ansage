@@ -8,7 +8,7 @@ use ansage_bgp::wire::{Notification, Prefix, cease_subcode, error_code};
 use bytes::Bytes;
 use serde_json::{Value, json};
 use tokio::{sync::oneshot, time::Instant};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use super::{
     Daemon, Plan,
@@ -140,6 +140,11 @@ impl Daemon {
         }
         if let Some(history) = &plan.history {
             self.log.set_limits(history.events, history.route_events);
+            match &self.disk {
+                Some(disk) => disk.set(*history),
+                None if history.persist => warn!("{}", super::NOT_SAVED),
+                None => {}
+            }
         }
         if let Some(secs) = plan.max_prefix_restart {
             let restart = Duration::from_secs(secs);
@@ -486,6 +491,7 @@ asn=64502",
         let (rib, rx) = mpsc::channel(16);
         let daemon = Daemon {
             log: crate::history::Log::new(10, 10),
+            disk: None,
             recovery: Some(store),
             path,
             config,
@@ -569,6 +575,7 @@ asn=64502",
             let (rib, mut rx) = mpsc::channel(1);
             let mut daemon = Daemon {
                 log: crate::history::Log::new(10, 10),
+                disk: None,
                 recovery: None,
                 path: path.clone(),
                 config: toml::from_str(base).unwrap(),

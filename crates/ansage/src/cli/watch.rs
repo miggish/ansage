@@ -71,6 +71,9 @@ pub(super) fn history(v: &Value) -> String {
 /// One event, or the gap in place of missing ones.
 fn event(v: &Value) -> String {
     let at = |v: &Value| time::format(Timestamp(v.as_u64().unwrap_or(0)));
+    if !v["started"].is_null() {
+        return format!("-- ansage started {} --", at(&v["started"]));
+    }
     if let Some(gap) = v["gap"].as_u64() {
         let what = if v["routes"] == true {
             "learned-route events"

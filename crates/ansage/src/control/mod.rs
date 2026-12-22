@@ -36,7 +36,7 @@ use tracing::{debug, warn};
 
 use crate::{
     fib::FibMsg,
-    history::Log,
+    history::{Disk, Log},
     peer::status::{PeerHandle, Timestamp},
     rib::RibMsg,
 };
@@ -67,6 +67,8 @@ pub struct Context {
     pub peers: Arc<RwLock<Vec<PeerHandle>>>,
     pub rib: mpsc::WeakSender<RibMsg>,
     pub log: Log,
+    /// Saves events to files; None: nowhere to save them.
+    pub disk: Option<Disk>,
     /// The FIB thread, with `[kernel]`.
     pub fib: Option<std::sync::mpsc::Sender<FibMsg>>,
     /// Asks the daemon to reload its config; None: reload not available.

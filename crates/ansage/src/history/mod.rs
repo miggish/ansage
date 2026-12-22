@@ -8,14 +8,19 @@
 //!
 //! Readers hold a [`Cursor`] and fetch what is new, so a slow reader costs
 //! the writers nothing: events it did not fetch in time are gone, and the
-//! next batch says how many ([`Gap`]).
+//! next batch says how many ([`Gap`]). With `persist`, [`Disk`] is such a
+//! reader and saves them to files.
 
+mod disk;
 mod event;
 mod json;
+mod past;
 pub mod time;
 
+pub use disk::Disk;
 pub use event::{Attrs, Cause, Data, Event, EventJson, KernelState, Kind, Source};
 pub use json::ItemJson;
+pub use past::{Query, past};
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -117,7 +122,7 @@ impl Ring {
 }
 
 /// Where a reader is in both buffers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Cursor {
     events: u64,
     routes: u64,
@@ -314,8 +319,9 @@ impl Log {
     }
 
     /// The newest `limit` events `filter` wants, oldest first, and whether
-    /// there are older ones.
-    pub fn newest(&self, filter: &Filter, limit: usize) -> Batch {
+    /// there are older ones. Dropped events before `from` are no gap: the
+    /// reader has them from elsewhere.
+    pub fn newest(&self, filter: &Filter, limit: usize, from: Cursor) -> Batch {
         let state = self.state();
         let mut items = Vec::new();
         let ring = |ring: &'_ Ring, wanted: bool| if wanted { ring.end() } else { ring.dropped };
@@ -327,19 +333,19 @@ impl Log {
         let before = |ring: &'_ Ring, end: u64| end.checked_sub(1).filter(|p| *p >= ring.dropped);
         let mut more = false;
         // Where the first event of a buffer comes, a gap may come before it.
-        let gap = |ring: &Ring, routes: bool| {
-            let gap = ring.gap(&mut 0, routes)?;
+        let gap = |ring: &Ring, mut from: u64, routes: bool| {
+            let gap = ring.gap(&mut from, routes)?;
             let too_early = gap.before.zip(filter.since).is_some_and(|(b, s)| b <= s);
             (!too_early).then_some(Item::Gap(gap))
         };
         let (mut events_gap, mut routes_gap) = (
             filter
                 .wants_events()
-                .then(|| gap(&state.events, false))
+                .then(|| gap(&state.events, from.events, false))
                 .flatten(),
             filter
                 .wants_routes()
-                .then(|| gap(&state.routes, true))
+                .then(|| gap(&state.routes, from.routes, true))
                 .flatten(),
         );
         loop {
@@ -376,5 +382,7 @@ impl Log {
     }
 }
 
+#[cfg(test)]
+mod disk_tests;
 #[cfg(test)]
 mod tests;
