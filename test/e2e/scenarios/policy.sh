@@ -41,7 +41,7 @@ scn_P1() {
         fail "srv-c: r2's role: $(ansage_peer srv-c 10.201.0.3 .status.session.peer_role)"
     [ "$(ansage_peer srv-c 10.201.0.3 .neighbor.role)" = peer ] || fail "srv-c: configured role not shown"
     # srv-c's own routes go to a peer with OTC (RFC 9234 egress).
-    bird r2 show route 198.51.100.0/24 protocol srv_c all | grep -Eqi 'otc.*64502' ||
+    bird r2 show route 198.51.100.0/24 protocol srv_c all | matches -Ei 'otc.*64502' ||
         fail "r2: no OTC 64502 on srv-c's prefix:
 $(bird r2 show route 198.51.100.0/24 protocol srv_c all)"
 }
@@ -72,10 +72,10 @@ scn_P3() {
     wait_until 15 bird_established r2 srv_c || fail "no session with r2"
     wait_until 15 frr_established r1 10.201.0.10 || fail "no session with r1"
     # user1's subnet: r1 -> srv-c -> r2 (r2 also has it from r1 directly).
-    wait_until 10 eval 'p_r2_from_c | grep -qx 10.201.1.0/24' ||
+    wait_until 10 eval 'p_r2_from_c | matches -x 10.201.1.0/24' ||
         fail "r2 did not get r1's 10.201.1.0/24 via srv-c:
 $(p_r2_from_c)"
-    bird r2 show route 10.201.1.0/24 protocol srv_c all | grep -Eqi 'otc.*64510' ||
+    bird r2 show route 10.201.1.0/24 protocol srv_c all | matches -Ei 'otc.*64510' ||
         fail "r2: no OTC 64510 (set by srv-c on ingress from its provider)"
     # r2's routes (customer) do not go to r1: its export is "own".
     local n
@@ -106,7 +106,7 @@ action = "accept"'
     srv_c_use gen-p.toml
     wait_until 15 bird_established r2 srv_c || fail "no session with r2"
     wait_until 15 frr_established r1 10.201.0.10 || fail "no session with r1"
-    wait_until 10 eval 'p_r2_from_c | grep -qx 10.201.1.0/24' || fail "r2 did not get 10.201.1.0/24"
+    wait_until 10 eval 'p_r2_from_c | matches -x 10.201.1.0/24' || fail "r2 did not get 10.201.1.0/24"
     local prefixes predicted actual
     prefixes=$(ansage_show srv-c rib | jq -r '.routes[].prefix' | sort -u)
     [ "$(wc -l <<<"$prefixes")" -gt 4 ] || fail "too few prefixes to compare: $prefixes"
@@ -130,7 +130,7 @@ scn_P5() {
     p_transit
     srv_c_use gen-p.toml
     wait_until 15 bird_established r2 srv_c || fail "no session with r2"
-    wait_until 10 eval 'p_r2_from_c | grep -qx 10.201.1.0/24' || fail "r2 did not get 10.201.1.0/24"
+    wait_until 10 eval 'p_r2_from_c | matches -x 10.201.1.0/24' || fail "r2 did not get 10.201.1.0/24"
     local out refresh
     # Export: only our own routes now.
     p_transit '[[filter.to-r2.rule]]
@@ -138,7 +138,7 @@ source = "own"
 action = "accept"'
     out=$(on srv-c ansage reload) || fail "reload failed: $out"
     grep -q '^Neighbors updated without reconnecting: 10.201.0.3:179$' <<<"$out" || fail "reload output: $out"
-    wait_until 10 eval '! p_r2_from_c | grep -qx 10.201.1.0/24' || fail "r2 still has r1's route via srv-c"
+    wait_until 10 eval '! p_r2_from_c | matches -x 10.201.1.0/24' || fail "r2 still has r1's route via srv-c"
     [ "$(ansage_peer srv-c 10.201.0.3 .counters.established)" = 1 ] || fail "r2's session was reset"
     # Import: a filter for r2 asks it for its routes again.
     refresh=$(ansage_peer srv-c 10.201.0.3 .counters.messages_out.route_refresh)

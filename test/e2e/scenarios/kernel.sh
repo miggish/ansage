@@ -53,7 +53,7 @@ scn_K1() {
     # r2 sends the core subnet; the connected route (metric 256 for IPv6)
     # must stay in charge.
     k_absent 2001:db8:201::/64 || fail "srv-c took over its connected IPv6 subnet"
-    on srv-c ip -6 route show 2001:db8:201::/64 | grep -q 'proto kernel' ||
+    on srv-c ip -6 route show 2001:db8:201::/64 | matches 'proto kernel' ||
         fail "connected IPv6 route gone"
     local fib
     fib=$(fib_json)
@@ -64,7 +64,7 @@ scn_K1() {
     log "kernel routes: $(k_count), $(jq -c '{installed_ipv4, installed_ipv6, shadowed}' <<<"$fib")"
     # The kernel uses them: user2 is reached via r2 directly, not via the
     # default route through r1.
-    on srv-c ip route get 10.201.2.10 | grep -q "via $R2" || fail "user2 not routed via r2"
+    on srv-c ip route get 10.201.2.10 | matches "via $R2" || fail "user2 not routed via r2"
     on srv-c ping -c 1 -W 2 10.201.2.10 >/dev/null || fail "srv-c cannot reach user2"
 }
 

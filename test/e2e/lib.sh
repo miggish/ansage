@@ -82,6 +82,16 @@ on_bg() {
 
 # Runs a shell snippet in a container.
 on_sh() { on "$1" sh -c "$2"; }
+
+# COMMAND | matches [GREP OPTION...] PATTERN: like grep -q, but reads all of
+# the output first. grep -q stops at the first match; COMMAND can then fail
+# with a broken pipe, and with pipefail the check fails despite the match.
+matches() {
+    local input
+    input=$(cat)
+    [ -n "$input" ] && grep -q "$@" <<<"$input"
+}
+
 # State field of a service's container, e.g. state_of srv-a ExitCode.
 state_of() {
     local c

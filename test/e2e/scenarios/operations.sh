@@ -170,7 +170,7 @@ $(grep -E '^(Uid|Gid):' <<<"$status")"
 # Does ROUTER have PREFIX from srv-c?
 r1_has_from_c() { frr_has_path_from r1 "$1" 10.201.0.10; }
 frr_has_path_from() { frr_path "$1" "$2" "$3" | grep -v '^null$' >/dev/null; }
-r2_has_from_c() { bird r2 show route "$1" protocol srv_c | grep -q "$1"; }
+r2_has_from_c() { bird r2 show route "$1" protocol srv_c | matches "$1"; }
 
 O7_PREFIXES='198.18.0.0/24 2001:db8:3::/48'
 
@@ -365,7 +365,7 @@ scn_O10() {
     local prefix=198.18.0.0/24 ttl
     for ttl in 30 5; do
         on srv-c ansage announce "$prefix" --ttl "${ttl}s"
-        on srv-c ansage show summary | grep -Eq '^Lease: 198[.]18[.]0[.]0/24 \([0-9]+s remaining\)$' ||
+        on srv-c ansage show summary | matches -E '^Lease: 198[.]18[.]0[.]0/24 \([0-9]+s remaining\)$' ||
             fail "missing lease in CLI summary"
         ansage_show srv-c summary | check_lease_summary "$prefix" "$ttl" ||
             fail "wrong lease in CLI JSON"
@@ -379,7 +379,7 @@ scn_O10() {
         fail "expired lease still in CLI"
     # Counters move: a reset adds an established session.
     on srv-c ansage peer 10.201.0.2 reset >/dev/null
-    wait_until 15 eval 'o10_scrape | grep -q "^ansage_peer_established_total{neighbor=\"10.201.0.2:179\",asn=\"64510\"} 2$"' ||
+    wait_until 15 eval 'o10_scrape | matches "^ansage_peer_established_total{neighbor=\"10.201.0.2:179\",asn=\"64510\"} 2$"' ||
         fail "established_total did not count the reset"
     # Live events (SSE): the summary first, then the reset as peer events.
     wait_until 15 frr_established r1 10.201.0.10 || fail "r1 not back after the reset"
@@ -389,7 +389,7 @@ scn_O10() {
     ev=$(on srv-c cat /tmp/o10-events)
     [ "$(head -1 <<<"$ev")" = "event: summary" ] || fail "stream does not start with the summary: $(head -3 <<<"$ev")"
     grep -A1 '^event: peer$' <<<"$ev" | grep '^data: ' | sed 's/^data: //' |
-        jq -r 'select(.neighbor.address == "10.201.0.2:179") | .status.state' | grep -qv Established ||
+        jq -r 'select(.neighbor.address == "10.201.0.2:179") | .status.state' | matches -v Established ||
         fail "no peer event for the reset: $(grep -c '^event: peer$' <<<"$ev") peer events"
     true
 }
@@ -421,7 +421,7 @@ scn_O11() {
         fail "r1 sees no GRACEFUL_SHUTDOWN on 2001:db8:1::/48"
     wait_until 10 http_is user1 192.0.2.10 srv-b || fail "user1 did not move to srv-b"
     [ "$(ansage_show srv-a summary | jq -r '.drained | type')" = number ] || fail "summary: not drained"
-    on srv-a ansage show summary | grep -q '^Drained for ' || fail "show summary has no Drained line"
+    on srv-a ansage show summary | matches '^Drained for ' || fail "show summary has no Drained line"
     out=$(on srv-a ansage drain) || fail "second drain failed"
     grep -q '^Already drained for ' <<<"$out" || fail "second drain output: $out"
     out=$(on srv-a ansage undrain) || fail "undrain failed: $out"
@@ -604,7 +604,7 @@ scn_O15() {
         .outcome == "awaiting_confirmation" and .disk == "in_sync" and
         .remaining_seconds > 0 and .remaining_seconds <= 8 and
         (.configured_prefixes | length) == 4' >/dev/null
-    on srv-c ansage reload --status | grep -q 'ansage confirm or ansage rollback'
+    on srv-c ansage reload --status | matches 'ansage confirm or ansage rollback'
     # The client is gone. Even an invalid replacement file cannot prevent recovery.
     srv_c_conf o15 top='invalid = "dummy-private-marker'
     out=$(on srv-c ansage reload --status --json)
@@ -732,7 +732,7 @@ scn_O17() {
 }
 
 # Waits until srv-c's metrics have exactly this line.
-metric_is() { wait_until 5 eval 'o10_scrape | grep -Fxq '"'$1'" || fail "metric missing: $1"; }
+metric_is() { wait_until 5 eval 'o10_scrape | matches -Fx '"'$1'" || fail "metric missing: $1"; }
 
 # "PREFIX=true/false" per health-managed prefix in srv-c's summary.
 managed_states() {
@@ -821,7 +821,7 @@ scn_O19() {
     on srv-c ansage announce "$v4"
     on srv-c ansage reload
     [ "$(drain_marks "$v4")" = "$on" ] || fail "announce or reload ended the drain"
-    on srv-c ansage show summary | grep -q "^Drained: $v4 for " || fail "show summary has no drain line"
+    on srv-c ansage show summary | matches "^Drained: $v4 for " || fail "show summary has no drain line"
 
     # A drain of everything ends without touching the single drain.
     on srv-c ansage drain
