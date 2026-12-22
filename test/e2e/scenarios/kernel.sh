@@ -174,3 +174,53 @@ scn_K6() {
     sleep 1
     k_absent "$v4" && k_absent "$v6" || fail "a managed prefix is in the kernel before activation"
 }
+
+# k_last_seq: number of srv-c's newest event.
+k_last_seq() { on srv-c ansage history --limit 1 --json | jq '.events[-1].seq'; }
+
+# k_story PREFIX SEQ: what happened to PREFIX after event SEQ, one line per
+# event.
+k_story() {
+    on srv-c ansage history "$1" --json | jq -r --argjson after "$2" '.events[]
+        | select((.seq // 0) > $after)
+        | [.type, .neighbor, .from, .to, .kernel, .next_hop, .reason]
+        | map(. // "-") | join(" ")'
+}
+
+scenario K7 default - "ansage history follows r1's failure to the replaced kernel routes, IPv4 and IPv6"
+scn_K7() {
+    allow_flap srv-c
+    trap 'frr_conf r1 "router bgp 64510" "no neighbor 10.201.0.10 shutdown" >/dev/null; srv_c_use ansage.toml' EXIT
+    k_start k7
+    local prefix seq story down
+    local -A before after
+    for prefix in 192.0.2.0/24 2001:db8:1::/48; do
+        wait_until 10 k_best_is "$prefix" "$R1" || fail "$prefix: best route not from r1"
+        before[$prefix]=$(k_via "$prefix")
+        [ -n "${before[$prefix]}" ] || fail "$prefix is not in the kernel"
+    done
+    seq=$(k_last_seq)
+    frr_conf r1 'router bgp 64510' 'neighbor 10.201.0.10 shutdown' >/dev/null
+    for prefix in "${!before[@]}"; do
+        wait_until 5 k_moved "$prefix" "${before[$prefix]}" || fail "$prefix did not move away from r1"
+        after[$prefix]=$(k_via "$prefix")
+        story=$(k_story "$prefix" "$seq")
+        log "$prefix: ${before[$prefix]} -> ${after[$prefix]}
+$story"
+        # Lost from r1, r2 is best, and the kernel has what `ip route` shows.
+        [ "$story" = "lost $R1 - - - - session down
+best - $R1 $R2 - ${after[$prefix]} -
+kernel - - - installed ${after[$prefix]} -" ] || fail "unexpected story of $prefix"
+    done
+    # Why: r1 said so.
+    down=$(on srv-c ansage history --neighbor "$R1" --type neighbor --json |
+        jq -r --argjson after "$seq" '[.events[] | select((.seq // 0) > $after)][0] | "\(.state) \(.reason)"')
+    [[ $down == Idle*"notification received"* ]] || fail "why r1 went down: $down"
+    # The text shows the same.
+    on srv-c ansage history 192.0.2.10 --type best | matches -F "$R1 -> $R2" || fail "no best route change in the text"
+}
+
+k_moved() { local via; via=$(k_via "$1"); [ -n "$via" ] && [ "$via" != "$2" ]; }
+k_best_is() {
+    [ "$(on srv-c ansage history "$1" --type best --json | jq -r '.events[-1].to')" = "$2" ]
+}

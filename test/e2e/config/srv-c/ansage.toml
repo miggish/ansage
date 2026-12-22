@@ -23,3 +23,8 @@ asn = 64511
 description = "r2 (BIRD)"
 next_hop_ipv6 = "2001:db8:201::10"
 import = "all"
+
+# Small enough to be full soon: the leak check (run.sh) compares the memory
+# with that at the start.
+[history]
+route_events = 1000

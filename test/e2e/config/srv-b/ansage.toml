@@ -17,3 +17,8 @@ next_hop_ipv6 = "2001:db8:201:12::10"
 # BIRD ignores GRACEFUL_SHUTDOWN without a filter: while drained (O11),
 # two extra prepends make r2 prefer srv-a's path via r1.
 drain_prepend = 2
+
+# Small enough to be full soon: the leak check (run.sh) compares the memory
+# with that at the start.
+[history]
+route_events = 1000

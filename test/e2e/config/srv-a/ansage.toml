@@ -18,3 +18,8 @@ description = "r1 (FRR)"
 next_hop_ipv6 = "2001:db8:201:11::10"
 # Keep learned routes: r1 sends our own prefix back via r2 (AS loop test).
 import = "all"
+
+# Small enough to be full soon: the leak check (run.sh) compares the memory
+# with that at the start.
+[history]
+route_events = 1000
