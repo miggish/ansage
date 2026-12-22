@@ -6,6 +6,7 @@ mod release;
 mod show;
 pub mod test;
 mod upgrade;
+mod watch;
 
 use std::{
     path::{Path, PathBuf},
@@ -15,7 +16,10 @@ use std::{
 
 use clap::{Subcommand, ValueEnum};
 
-use crate::control::proto::{PeerAction, Request};
+use crate::{
+    control::proto::{PeerAction, Request, WatchRequest},
+    history::Kind,
+};
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -73,6 +77,16 @@ pub enum Command {
     Confirm,
     /// Restore the running config from before a pending timed reload.
     Rollback,
+    /// Print what happens as it happens, until interrupted: sessions coming up
+    /// and going down, and why. With --json one object per line.
+    Watch {
+        /// Only this neighbor (ID, address or address:port).
+        #[arg(long)]
+        neighbor: Option<String>,
+        /// Only these types, separated by commas.
+        #[arg(long = "type", value_name = "TYPE", value_delimiter = ',')]
+        kinds: Vec<Kind>,
+    },
     /// Check peer sessions, initial synchronization and kernel route status.
     Doctor,
     /// Restart ansage (e.g. after installing a new binary) while
@@ -243,6 +257,9 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
                 Request::Reload
             };
             call(socket, json, request, |reply| show::reload(reply, dry_run))
+        }
+        Command::Watch { neighbor, kinds } => {
+            watch::run(socket, json, WatchRequest { neighbor, kinds })
         }
         Command::Doctor => call(socket, json, Request::Doctor, show::doctor),
         Command::Upgrade {

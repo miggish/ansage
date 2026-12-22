@@ -102,6 +102,7 @@ pub(crate) async fn answer(ctx: &Context, request: Request) -> Result<serde_json
             };
             json(TraceJson::new(&trace, name))
         }
+        Request::Watch(_) => Err("watch answers with a stream, only on the control socket".into()),
         Request::Fib => json(ask_fib(ctx, FibQuery::Status).await?),
         Request::Reload => reload(ctx, ReloadAction::Apply).await,
         Request::ReloadStatus => {

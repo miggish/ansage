@@ -58,6 +58,7 @@ impl Daemon {
         let (reporter, handle) = status::peer_channel(
             NeighborInfo::new(&self.config, id, neighbor),
             config.session.connect_retry,
+            self.log.clone(),
         );
         let incoming = if self.config.listen.is_empty() {
             None

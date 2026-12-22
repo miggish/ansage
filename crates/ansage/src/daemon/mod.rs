@@ -47,6 +47,7 @@ use tracing::{Instrument, error, info, info_span};
 use crate::{
     control::{self, ReloadRequest, RestartRequest},
     fib::{self, FibHandle},
+    history::{self, Log},
     http,
     peer::{
         listen,
@@ -88,6 +89,7 @@ pub struct Daemon {
     stopped: std::collections::HashMap<SocketAddr, (SourceId, bool)>,
     next_id: SourceId,
     rib: mpsc::Sender<RibMsg>,
+    log: Log,
     fib: Option<FibHandle>,
     listeners: Vec<Arc<TcpListener>>,
     listen_neighbors: listen::Neighbors,
@@ -141,6 +143,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         stopped: Default::default(),
         next_id: 0,
         rib: rib_tx,
+        log: Log::new(history::DEFAULT_EVENTS),
         fib,
         listeners,
         listen_neighbors: listen::neighbors(Vec::new()),
@@ -170,6 +173,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         peers: daemon.handles.clone(),
         // Weak: the RIB must still stop once the daemon is gone.
         rib: daemon.rib.downgrade(),
+        log: daemon.log.clone(),
         fib: daemon.fib.as_ref().map(FibHandle::sender),
         reload: Some(reload_tx),
         restart: Some(restart_tx),

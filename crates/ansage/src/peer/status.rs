@@ -40,7 +40,10 @@ use ansage_bgp::wire::Safi;
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 
-use crate::rib::SourceId;
+use crate::{
+    history::{Data, Log},
+    rib::SourceId,
+};
 
 /// Wall-clock time in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -393,7 +396,12 @@ pub enum PeerCommand {
 
 /// The peer task's end: publishes status changes and owns the counters.
 pub struct Reporter {
+    id: SourceId,
     tx: watch::Sender<PeerStatus>,
+    log: Log,
+    /// The last failure recorded in the log since the session was up: a
+    /// neighbor that stays away fails the same way every few seconds.
+    logged: Option<String>,
     pub counters: Arc<PeerCounters>,
     /// Commands from the control socket.
     pub commands: mpsc::Receiver<PeerCommand>,
@@ -411,12 +419,16 @@ pub struct PeerHandle {
 }
 
 /// Creates both ends for one neighbor; `backoff` is its initial connect retry.
-pub fn peer_channel(neighbor: NeighborInfo, backoff: Duration) -> (Reporter, PeerHandle) {
+pub fn peer_channel(neighbor: NeighborInfo, backoff: Duration, log: Log) -> (Reporter, PeerHandle) {
+    log.name(neighbor.id, neighbor.address);
     let (tx, rx) = watch::channel(PeerStatus::new(backoff));
     let (commands_tx, commands) = mpsc::channel(4);
     let counters = Arc::new(PeerCounters::default());
     let reporter = Reporter {
+        id: neighbor.id,
         tx,
+        log,
+        logged: None,
         counters: counters.clone(),
         commands,
         seen: (State::Idle, backoff, None, None, false),
@@ -447,6 +459,16 @@ impl Reporter {
         }
         let state_changed = seen.0 != self.seen.0;
         self.seen = seen;
+        if state_changed && seen.0 == State::Established {
+            self.logged = None;
+            self.log.neighbor(
+                self.id,
+                Data::Neighbor {
+                    state: seen.0,
+                    reason: None,
+                },
+            );
+        }
         let (state, backoff, next_connect, local, disabled) = seen;
         self.tx.send_modify(|s| {
             if state_changed {
@@ -481,8 +503,8 @@ impl Reporter {
         });
     }
 
-    pub fn down(&self, reason: &DownReason) {
-        let (reason, notification) = match reason {
+    pub fn down(&mut self, reason: &DownReason) {
+        let (reason, notification): (_, Option<NotificationStatus>) = match reason {
             DownReason::Stopped => ("stopped", None),
             DownReason::Restart => ("graceful restart", None),
             DownReason::Admin(n) => ("administrative", Some(n.into())),
@@ -490,6 +512,14 @@ impl Reporter {
             DownReason::Received(n) => ("notification received", Some(n.into())),
             DownReason::Sent(n) => ("notification sent", Some(n.into())),
         };
+        let mut text = reason.to_string();
+        if let Some(n) = &notification {
+            text.push_str(&format!(": {}", n.text));
+            if let Some(shutdown) = &n.shutdown_text {
+                text.push_str(&format!(" {shutdown:?}"));
+            }
+        }
+        self.log_failure(text);
         self.tx.send_modify(|s| {
             s.last_down = Some(LastDown {
                 at: Timestamp::now(),
@@ -499,8 +529,25 @@ impl Reporter {
         });
     }
 
-    pub fn error(&self, message: impl ToString) {
+    /// Records why the session is down or could not be opened, unless the
+    /// previous attempt failed the same way.
+    fn log_failure(&mut self, reason: String) {
+        if self.logged.as_ref() == Some(&reason) {
+            return;
+        }
+        self.log.neighbor(
+            self.id,
+            Data::Neighbor {
+                state: State::Idle,
+                reason: Some(reason.as_str().into()),
+            },
+        );
+        self.logged = Some(reason);
+    }
+
+    pub fn error(&mut self, message: impl ToString) {
         let message = message.to_string();
+        self.log_failure(message.clone());
         self.tx.send_modify(|s| {
             s.last_error = Some(LastError {
                 at: Timestamp::now(),
@@ -555,7 +602,8 @@ mod tests {
 
     #[test]
     fn publishes_transitions_session_and_backoff() {
-        let (mut reporter, handle) = peer_channel(neighbor(), Duration::from_secs(10));
+        let (mut reporter, handle) =
+            peer_channel(neighbor(), Duration::from_secs(10), Log::new(10));
         let mut rx = handle.status.clone();
         rx.mark_unchanged();
         let mut fsm = fsm();

@@ -58,15 +58,17 @@ fn context() -> (Arc<Context>, mpsc::Sender<RibMsg>, Vec<status::Reporter>) {
     let (rib_tx, rib_rx) = mpsc::channel(16);
     tokio::spawn(rib::run(rib, rib_rx));
 
+    let log = Log::new(100);
     let mut reporters = Vec::new();
     let mut peers = Vec::new();
     for (id, address) in [(1, "10.0.0.1:179"), (2, "10.0.0.2:1179")] {
         let (reporter, handle) =
-            status::peer_channel(neighbor(id, address), Duration::from_secs(5));
+            status::peer_channel(neighbor(id, address), Duration::from_secs(5), log.clone());
         reporters.push(reporter);
         peers.push(handle);
     }
     let ctx = Arc::new(Context {
+        log,
         fib: None,
         asn: 64500,
         router_id: Ipv4Addr::new(203, 0, 113, 1),
@@ -534,7 +536,7 @@ async fn json_api_on_the_metrics_listener() {
 
 #[tokio::test]
 async fn event_stream_sends_the_summary_then_peer_changes() {
-    let (ctx, _rib, reporters) = context();
+    let (ctx, _rib, mut reporters) = context();
     let listener = crate::http::bind("127.0.0.1:0".parse().unwrap())
         .await
         .unwrap();
@@ -708,5 +710,54 @@ async fn single_prefixes_drain_next_to_the_whole_daemon() {
         .await;
     assert_eq!(reply["ok"]["drained_prefixes"], serde_json::json!([]));
     drop(client);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn watch_streams_events_of_the_chosen_neighbor() {
+    let mut server = start("watch").await;
+    let mut client = Client::connect(&server.path).await;
+    let first = client
+        .send(r#"{"cmd":"watch","neighbor":"10.0.0.2"}"#)
+        .await;
+    assert_eq!(first["ok"]["asn"], 64500, "the summary comes first");
+
+    server._reporters[0].error("connect: refused");
+    // Repeated failures are one event.
+    server._reporters[1].error("connect: timed out");
+    server._reporters[1].error("connect: timed out");
+    server._reporters[1].error("connect: refused");
+    let event = client.recv().await;
+    assert_eq!(event["ok"]["type"], "neighbor");
+    assert_eq!(event["ok"]["neighbor"], "10.0.0.2");
+    assert_eq!(event["ok"]["neighbor_id"], 2);
+    assert_eq!(event["ok"]["state"], "Idle");
+    assert_eq!(event["ok"]["reason"], "connect: timed out");
+    assert_eq!(client.recv().await["ok"]["reason"], "connect: refused");
+
+    let mut other = Client::connect(&server.path).await;
+    let none = other.send(r#"{"cmd":"watch","neighbor":"9"}"#).await;
+    assert!(error(&none).contains("no neighbor matches"));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn watch_clients_leave_room_for_commands() {
+    let server = start("watch-limit").await;
+    let mut streams = Vec::new();
+    for _ in 0..MAX_STREAMS {
+        let mut client = Client::connect(&server.path).await;
+        assert!(client.send(r#"{"cmd":"watch"}"#).await["ok"].is_object());
+        streams.push(client);
+    }
+    let mut client = Client::connect(&server.path).await;
+    let refused = client.send(r#"{"cmd":"watch"}"#).await;
+    assert!(error(&refused).contains("too many watch clients"));
+    let mut clients = Vec::new();
+    for _ in 0..MAX_CONNECTIONS {
+        let mut client = Client::connect(&server.path).await;
+        assert!(client.send(r#"{"cmd":"summary"}"#).await["ok"].is_object());
+        clients.push(client);
+    }
     server.stop().await;
 }

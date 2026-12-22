@@ -64,6 +64,20 @@ export interface ReloadStatus {
     managed_prefixes?: Array<string>;
 }
 
+export interface EventJson {
+    seq: number;
+    at: number;
+    type: string;
+    neighbor?: string;
+    neighbor_id?: number;
+    state?: string;
+    reason?: string;
+}
+
+export interface GapJson {
+    gap: number;
+}
+
 export interface Stats {
     prefixes_ipv4: number;
     prefixes_ipv6: number;

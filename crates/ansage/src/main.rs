@@ -3,6 +3,7 @@ mod config;
 mod control;
 mod daemon;
 mod fib;
+mod history;
 mod http;
 mod peer;
 mod policy;

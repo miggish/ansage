@@ -23,6 +23,8 @@ pub enum ClientError {
     Io(#[from] io::Error),
     #[error("ansage closed the connection without a reply")]
     NoReply,
+    #[error("ansage closed the connection")]
+    Closed,
     #[error("unexpected reply: {0}")]
     BadReply(serde_json::Error),
     /// ansage answered with an error.
@@ -33,6 +35,26 @@ pub enum ClientError {
 /// Sends `request` to the ansage listening on `path` and returns the `ok`
 /// value.
 pub fn request(path: &Path, request: Request) -> Result<serde_json::Value, ClientError> {
+    receive(&mut open(path, request)?)?.ok_or(ClientError::NoReply)
+}
+
+/// Sends `request` and passes every reply to `each` until it returns false.
+pub fn stream(
+    path: &Path,
+    request: Request,
+    mut each: impl FnMut(serde_json::Value) -> bool,
+) -> Result<(), ClientError> {
+    let mut reader = open(path, request)?;
+    let mut value = receive(&mut reader)?.ok_or(ClientError::NoReply)?;
+    // The next event can take any time.
+    reader.get_ref().set_read_timeout(None)?;
+    while each(value) {
+        value = receive(&mut reader)?.ok_or(ClientError::Closed)?;
+    }
+    Ok(())
+}
+
+fn open(path: &Path, request: Request) -> Result<BufReader<UnixStream>, ClientError> {
     let stream = UnixStream::connect(path).map_err(|source| ClientError::Connect {
         path: path.to_owned(),
         source,
@@ -46,13 +68,17 @@ pub fn request(path: &Path, request: Request) -> Result<serde_json::Value, Clien
     .expect("requests always serialize");
     line.push(b'\n');
     (&stream).write_all(&line)?;
+    Ok(BufReader::new(stream))
+}
 
+/// The next reply; None when ansage closed the connection.
+fn receive(reader: &mut BufReader<UnixStream>) -> Result<Option<serde_json::Value>, ClientError> {
     let mut reply = String::new();
-    if BufReader::new(&stream).read_line(&mut reply)? == 0 {
-        return Err(ClientError::NoReply);
+    if reader.read_line(&mut reply)? == 0 {
+        return Ok(None);
     }
     match serde_json::from_str(&reply).map_err(ClientError::BadReply)? {
-        Reply::Ok(value) => Ok(value),
+        Reply::Ok(value) => Ok(Some(value)),
         Reply::Error(message) => Err(ClientError::Ansage(message)),
     }
 }

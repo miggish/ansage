@@ -482,6 +482,7 @@ asn=64502",
             .collect();
         let (rib, rx) = mpsc::channel(16);
         let daemon = Daemon {
+            log: crate::history::Log::new(10),
             recovery: Some(store),
             path,
             config,
@@ -564,6 +565,7 @@ asn=64502",
         for recover in [true, false] {
             let (rib, mut rx) = mpsc::channel(1);
             let mut daemon = Daemon {
+                log: crate::history::Log::new(10),
                 recovery: None,
                 path: path.clone(),
                 config: toml::from_str(base).unwrap(),

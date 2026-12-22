@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 const structs = new Map();
-for (const file of ["control/proto", "peer/status", "rib/msg", "daemon/plan", "control/diagnostics", "config"]) {
+for (const file of ["control/proto", "peer/status", "rib/msg", "daemon/plan", "control/diagnostics", "config", "history/event"]) {
     const source = readFileSync(`crates/ansage/src/${file}.rs`, "utf8");
     for (const [, name, body] of source.matchAll(/^pub struct (\w+) \{\n([^]*?)^\}/gm))
         structs.set(name, body);
@@ -18,12 +18,12 @@ const legacy = new Set([
     "SessionStatus.extended_next_hop", "SessionStatus.peer_graceful_restart",
     "SessionStatus.peer_role", "RouteJson.only_to_customer",
 ]);
-const queue = new Set(["Summary", "PeerDetail", "RibReply", "Plan", "DoctorReport", "ReloadStatus"]);
+const queue = new Set(["Summary", "PeerDetail", "RibReply", "Plan", "DoctorReport", "ReloadStatus", "EventJson", "GapJson"]);
 function type(rust, omitNull = false) {
     if (rust.startsWith("Option<")) return type(rust.slice(7, -1)) + (omitNull ? "" : " | null");
     if (rust.startsWith("Vec<")) return `Array<${type(rust.slice(4, -1))}>`;
     if (/^(u8|u16|u32|u64|usize|Timestamp|SourceId)$/.test(rust)) return "number";
-    if (/^(String|&'static str|Ipv[46]Addr|SocketAddr|State|ImportPolicy|ExportPolicy|NeighborRole|Family|Prefix)$/.test(rust)) return "string";
+    if (/^(String|&'static str|Ipv[46]Addr|SocketAddr|State|ImportPolicy|ExportPolicy|NeighborRole|Family|Prefix|Kind)$/.test(rust)) return "string";
     if (rust === "bool") return "boolean";
     if (rust === "serde_json::Value") return "unknown";
     if (!structs.has(rust)) throw Error("Unsupported Rust type " + rust);

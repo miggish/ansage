@@ -10,6 +10,7 @@
 mod answer;
 mod diagnostics;
 pub mod proto;
+mod stream;
 
 pub(crate) use answer::{answer, ask, ask_fib};
 
@@ -34,6 +35,7 @@ use tracing::{debug, warn};
 
 use crate::{
     fib::FibMsg,
+    history::Log,
     peer::status::{PeerHandle, Timestamp},
     rib::RibMsg,
 };
@@ -43,6 +45,8 @@ use proto::{Envelope, Reply};
 pub const MAX_LINE: usize = 4096;
 /// Clients served at the same time; more are refused.
 const MAX_CONNECTIONS: usize = 16;
+/// Open `watch` streams; they do not count against MAX_CONNECTIONS.
+const MAX_STREAMS: usize = 8;
 /// A client that sends nothing for this long is dropped.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The RIB may be busy with a full table; give up after this.
@@ -61,6 +65,7 @@ pub struct Context {
     /// One per neighbor, in config order; replaced by a config reload.
     pub peers: Arc<RwLock<Vec<PeerHandle>>>,
     pub rib: mpsc::WeakSender<RibMsg>,
+    pub log: Log,
     /// The FIB thread, with `[kernel]`.
     pub fib: Option<std::sync::mpsc::Sender<FibMsg>>,
     /// Asks the daemon to reload its config; None: reload not available.
@@ -131,6 +136,7 @@ pub async fn run(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let streams = Arc::new(Semaphore::new(MAX_STREAMS));
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
@@ -138,7 +144,7 @@ pub async fn run(
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => match slots.clone().try_acquire_owned() {
                     Ok(slot) => {
-                        clients.spawn(serve(stream, ctx.clone(), slot));
+                        clients.spawn(serve(stream, ctx.clone(), slot, streams.clone()));
                     }
                     Err(_) => {
                         debug!("too many control clients, refusing one");
@@ -166,7 +172,12 @@ async fn refuse(mut stream: UnixStream) {
     let _ = tokio::time::timeout(Duration::from_secs(1), stream.write_all(line.as_bytes())).await;
 }
 
-async fn serve(stream: UnixStream, ctx: Arc<Context>, _slot: OwnedSemaphorePermit) {
+async fn serve(
+    stream: UnixStream,
+    ctx: Arc<Context>,
+    slot: OwnedSemaphorePermit,
+    streams: Arc<Semaphore>,
+) {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
@@ -183,6 +194,16 @@ async fn serve(stream: UnixStream, ctx: Arc<Context>, _slot: OwnedSemaphorePermi
                 "request longer than {MAX_LINE} bytes"
             )));
             let _ = writer.write_all(reply.as_bytes()).await;
+            return;
+        }
+        if let Some(request) = stream::request(&line) {
+            let Ok(_permit) = streams.try_acquire_owned() else {
+                let reply = encode(&Reply::Error("too many watch clients".into()));
+                let _ = writer.write_all(reply.as_bytes()).await;
+                return;
+            };
+            drop(slot);
+            stream::run(&ctx, request, reader, writer).await;
             return;
         }
         let reply = handle(&ctx, &line).await;

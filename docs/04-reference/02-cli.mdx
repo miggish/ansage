@@ -100,6 +100,30 @@ prefixes`. See [Transit and filters](/docs/guides/transit#what-a-neighbor-gets).
 With `[kernel]`: the installed routes by state, and every BGP next hop with the gateway and
 interface it resolves through. See [Kernel routes](/docs/guides/kernel-routes).
 
+## Watch
+
+### `ansage watch [--neighbor NEIGHBOR] [--type TYPE,...]`
+
+Prints events as they happen until you interrupt it. It uses the control socket, so it works
+without `metrics_listen`.
+
+```txt
+$ ansage watch
+ansage 0.7.1, AS 64500, 1 of 2 neighbors established
+2026-12-22 14:03:22Z  neighbor  10.0.0.1  Idle: notification received: cease (6/2) "maintenance"
+2026-12-22 14:05:10Z  neighbor  10.0.0.1  Established
+```
+
+| Type | Recorded when |
+|---|---|
+| `neighbor` | a session comes up or goes down, or cannot be opened, with the reason. A neighbor that keeps failing the same way is recorded once |
+
+Times are UTC. With `--json` every line is one event and the first line, with the neighbor
+count, is left out. `seq` counts up from 1 at every start.
+
+A client that reads too slowly loses events and gets `-- 120 events missing --` in their
+place (`{"gap":120}` with `--json`). At most 8 clients can watch at the same time.
+
 ## Own prefixes
 
 ### `ansage announce PREFIX... [--ttl SECONDS]`, `ansage withdraw PREFIX...`
