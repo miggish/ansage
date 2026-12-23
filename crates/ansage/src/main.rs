@@ -1,3 +1,4 @@
+mod anonymize;
 mod cli;
 mod config;
 mod control;
@@ -5,6 +6,7 @@ mod daemon;
 mod fib;
 mod history;
 mod http;
+mod mac;
 mod peer;
 mod policy;
 mod rib;
@@ -99,7 +101,9 @@ fn main() -> ExitCode {
             let path = args.config.unwrap_or_else(|| DEFAULT_CONFIG.into());
             cli::test::offline(&path, args.json, &test)
         }
-        Some(Command::Report) => cli::report::run(args.socket, args.config.as_deref(), args.json),
+        Some(Command::Report { anonymize }) => {
+            cli::report::run(args.socket, args.config.as_deref(), args.json, anonymize)
+        }
         Some(command) => {
             let socket = match socket_path(args.socket, args.config.as_deref()) {
                 Ok(socket) => socket,

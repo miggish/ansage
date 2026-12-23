@@ -4,13 +4,10 @@
 //! It is keyed with a secret of this process. A config can hold passwords,
 //! and a plain hash of it would let anyone with the ID test guesses.
 
-use std::io::Read;
-
-use sha2::{Digest, Sha256};
-
-use crate::config::Config;
-
-const BLOCK: usize = 64;
+use crate::{
+    config::Config,
+    mac::{hmac, random_key},
+};
 
 #[derive(Default)]
 pub(super) struct ChangeIds {
@@ -22,7 +19,7 @@ impl ChangeIds {
     pub fn id(&mut self, running: &Config, new: &Config) -> Result<String, String> {
         let secret = match self.secret {
             Some(secret) => secret,
-            None => *self.secret.insert(random()?),
+            None => *self.secret.insert(random_key()?),
         };
         let mut message = Vec::new();
         let mut field = |bytes: &[u8]| {
@@ -41,52 +38,9 @@ impl ChangeIds {
     }
 }
 
-fn random() -> Result<[u8; 32], String> {
-    let mut secret = [0; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut secret))
-        .map_err(|err| format!("cannot read random bytes for the ID: {err}"))?;
-    Ok(secret)
-}
-
-/// HMAC-SHA-256 (RFC 2104) with a key of at most one block.
-fn hmac(key: &[u8], message: &[u8]) -> [u8; 32] {
-    debug_assert!(key.len() <= BLOCK);
-    let pad = |byte: u8| {
-        let mut block = [byte; BLOCK];
-        for (b, k) in block.iter_mut().zip(key) {
-            *b ^= k;
-        }
-        block
-    };
-    let inner = Sha256::new()
-        .chain_update(pad(0x36))
-        .chain_update(message)
-        .finalize();
-    Sha256::new()
-        .chain_update(pad(0x5c))
-        .chain_update(inner)
-        .finalize()
-        .into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// RFC 4231 test cases 1 and 2.
-    #[test]
-    fn hmac_vectors() {
-        let hex = |mac: [u8; 32]| mac.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        assert_eq!(
-            hex(hmac(&[0x0b; 20], b"Hi There")),
-            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
-        );
-        assert_eq!(
-            hex(hmac(b"Jefe", b"what do ya want for nothing?")),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
-    }
 
     #[test]
     fn follows_both_configs_and_the_key_files() {

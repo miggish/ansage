@@ -318,7 +318,7 @@ The report includes `healthy`, `issues`, `hints`, `peers`, `disabled`, `rib` and
 the report lists issues and 1 means the request failed. The check cannot
 confirm remote reachability or detect external edits to the kernel table.
 
-### `ansage report [--json]`
+### `ansage report [--anonymize] [--json]`
 
 Writes a diagnostic report to a new file in the current directory, readable only by you, for
 example `ansage-report-20261223-181500.json`. ansage does not send it anywhere. With `--json` it
@@ -354,6 +354,24 @@ Messages on the terminal can name the paths of the socket and the config file; t
 
 **Included:** addresses, AS numbers, prefixes, communities, filter names and interface names.
 Review the report before you share it.
+
+With `--anonymize` these are replaced by made-up ones, and `anonymized` is true:
+
+| Value | Replacement |
+| --- | --- |
+| Addresses and prefixes | Others of the same kind: private ones stay in their private range, public ones become other public ones. An address stays inside the prefixes it was in. |
+| AS numbers | Others from the same range, so private ones stay private |
+| Communities | Only the AS number changes: `64500:200` becomes, for example, `64507:200` |
+| Filters and interfaces | `filter-1`, `interface-1` and so on |
+
+The same value gets the same replacement in the whole report, and another one in the next
+report. Default routes, loopback, multicast and well-known communities stay as they are, and so
+do prefixes shorter than `/8`.
+
+An anonymized report still shows how the network is built: the number of neighbors and
+prefixes, their sizes, ports, limits, versions and times. The values of communities stay too, and
+some networks put AS numbers there, as in `0:64501`. Someone who knows your network can recognize
+it.
 
 ### `ansage reload [--dry-run | --confirm-within SECONDS] [--expect ID] [--json]`
 

@@ -343,3 +343,145 @@ fn few_requests_at_once_and_again_when_refused() {
     });
     assert!(answer.is_ok());
 }
+
+/// Every value that identifies a network is in every place of the replies
+/// that can hold it. None is left, and equal ones are still equal.
+#[test]
+fn anonymized_reports_name_no_network_and_keep_what_belongs_together() {
+    use serde_json::json;
+    let path = config_file(
+        "anonymize.toml",
+        "asn = 3320
+        router_id = '8.8.4.4'
+        announce = ['8.8.0.0/16', '2a02:1234::/32']
+        announce_managed = ['8.8.4.0/24']
+        listen = ['8.8.4.4:179', '[2a02:1234::4]:179']
+        metrics_listen = '8.8.4.4:9100'
+        [filter.telekom]
+        [[filter.telekom.rule]]
+        from_neighbor = ['8.8.8.8']
+        prefixes = ['8.8.0.0/16 le 24']
+        origin_as = [3320, 6939]
+        as_path_contains = [6939]
+        communities = ['3320:200']
+        large_communities = ['3320:1:2']
+        action = 'accept'
+        add_communities = ['6939:7']
+        remove_communities = ['3320:8']
+        add_large_communities = ['6939:3:4']
+        remove_large_communities = ['3320:5:6']
+        [[neighbor]]
+        address = '8.8.8.8'
+        asn = 6939
+        import = 'telekom'
+        export = 'telekom'
+        role = 'customer'
+        next_hop_ipv4 = '8.8.4.4'
+        next_hop_ipv6 = '2a02:1234::4'
+        next_hop_ipv6_link_local = 'fe80::1234:4'",
+    );
+    let config: SharedConfig = (&Config::load(&path).unwrap()).into();
+    let config = serde_json::to_value(config).unwrap();
+    let messages = json!({"open": 1, "update": 1, "notification": 0, "keepalive": 1,
+        "route_refresh": 0});
+    let (mut report, missing) = collect(Some(&path), true, Timestamp(0), |request| {
+        Ok(match request {
+            Request::Config => json!({"path": path, "config": config}),
+            Request::Summary => json!({
+                "version": "0.9.0", "asn": 3320, "router_id": "8.8.4.4", "started": 1, "now": 2,
+                "rib": {"prefixes_ipv4": 1, "prefixes_ipv6": 1, "attr_sets": 1},
+                "announce": ["8.8.0.0/16", "2a02:1234::/32"],
+                "leases": [{"prefix": "8.8.5.0/24", "remaining_seconds": 5}],
+                "managed": [{"prefix": "8.8.4.0/24", "announced": true}],
+                "drained": null, "drained_prefixes": [{"prefix": "8.8.4.0/24", "since": 1}],
+            }),
+            Request::Doctor => json!({
+                "healthy": false, "peers": 1, "disabled": 0,
+                "issues": ["8.8.8.8:179 is Idle", "Kernel routes failed 1, unresolved 2"],
+                "hints": [{"id": "x", "neighbor": "8.8.8.8:179", "prefixes": ["8.8.4.0/24"]}],
+            }),
+            Request::Peers { .. } => json!([{
+                "neighbor": {"id": 1, "address": "8.8.8.8:179", "asn": 6939, "description": null,
+                    "import": "telekom", "export": "telekom", "role": null, "default_route": false,
+                    "max_prefixes_ipv4": null, "max_prefixes_ipv6": null, "tcp_md5": false,
+                    "ttl_security": null, "graceful_restart": null},
+                "status": {"state": "Established", "since": 1, "local": "8.8.4.4:4321",
+                    "session": {"asn": 6939, "bgp_id": "8.8.8.8", "hold_time": 90,
+                        "families": [], "route_refresh": true, "four_octet_as": true,
+                        "extended_message": true, "extended_next_hop": false, "ibgp": false,
+                        "graceful_restart": null, "peer_graceful_restart": null,
+                        "peer_role": null},
+                    "last_down": null, "last_error": null, "backoff_ms": 1,
+                    "next_connect": null, "disabled": false},
+                "counters": {"messages_in": messages, "messages_out": messages,
+                    "prefixes_announced": 1, "prefixes_withdrawn": 1, "malformed_updates": 0,
+                    "discarded_attributes": 0, "decode_errors": 0, "control_drops": 0,
+                    "data_drops": 0, "connect_attempts": 1, "connect_failures": 0,
+                    "incoming_accepted": 0, "incoming_rejected": 0, "established": 1},
+                "rib": null,
+            }]),
+            Request::Fib => json!({
+                "table": 200, "metric": 20, "resolve_via_default": false, "installed_ipv4": 1,
+                "installed_ipv6": 1, "failed": 0, "unresolved": 0, "shadowed": 0, "adopted": 0,
+                "errors": {},
+                "next_hops": [{"address": "8.8.8.8", "link_local": "fe80::1234:4",
+                    "link_dev": "telekom0", "id": 1, "via": "8.8.8.8", "dev": "telekom0",
+                    "routes": 1}],
+            }),
+            Request::ReloadStatus => json!({"outcome": "none", "remaining_seconds": null,
+                "error": null, "disk": "in_sync", "recovery": "disabled"}),
+            Request::History(_) => json!({"started": 1, "now": 2, "more": false, "events": [
+                {"seq": 1, "at": 1, "type": "neighbor", "neighbor": "8.8.8.8", "state": "Idle"},
+                {"seq": 2, "at": 1, "type": "announce", "prefix": "8.8.4.0/24"},
+            ]}),
+            other => panic!("{other:?}"),
+        })
+    });
+    std::fs::remove_file(&path).unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+
+    let plain = serde_json::to_value(&report).unwrap();
+    assert_eq!(plain["anonymized"], false);
+    report.anonymize(&mut Anonymizer::with_key([3; 32]));
+    let report = serde_json::to_value(&report).unwrap();
+    assert_eq!(report["anonymized"], true);
+    let text = report.to_string();
+    for original in ["8.8.", "2a02", "1234", "3320", "6939", "telekom"] {
+        assert!(plain.to_string().contains(original));
+        assert!(!text.contains(original), "{original}: {report:#}");
+    }
+
+    let s = &report["sections"];
+    let (config, summary) = (&s["running_config"], &s["summary"]);
+    assert_eq!(config, &s["config_on_disk"]["config"]);
+    assert_eq!(config["asn"], summary["asn"]);
+    assert_eq!(config["router_id"], summary["router_id"]);
+    assert_eq!(config["announce"], summary["announce"]);
+    let neighbor = &config["neighbor"][0];
+    let address = neighbor["address"].as_str().unwrap();
+    let status = &s["neighbors"][0];
+    assert_eq!(status["neighbor"]["address"], format!("{address}:179"));
+    assert_eq!(status["status"]["session"]["asn"], neighbor["asn"]);
+    assert_eq!(s["doctor"]["issues"][0], format!("{address}:179 is Idle"));
+    assert_eq!(
+        s["doctor"]["hints"][0]["neighbor"],
+        format!("{address}:179")
+    );
+    assert_eq!(s["events"]["events"][0]["neighbor"], address);
+    assert_eq!(
+        s["events"]["events"][1]["prefix"],
+        config["announce_managed"][0]
+    );
+    let hop = &s["kernel_routes"]["next_hops"][0];
+    assert_eq!(
+        (&hop["dev"], &hop["via"]),
+        (&json!("interface-1"), &json!(address))
+    );
+    assert_eq!(neighbor["import"], "filter-1");
+    let rule = &config["filter"]["filter-1"][0];
+    assert_eq!(rule["from_neighbor"][0], address);
+    assert_eq!(rule["origin_as"], json!([config["asn"], neighbor["asn"]]));
+    let asn = &config["asn"];
+    assert_eq!(rule["communities"][0], format!("{asn}:200"));
+    assert_eq!(rule["large_communities"][0], format!("{asn}:1:2"));
+}

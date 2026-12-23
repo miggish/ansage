@@ -43,6 +43,11 @@ real replies and looks for them in the report.
 
 The command collects the sections, not the daemon, so a report is possible without one.
 
+`--anonymize` flips each bit of an address depending on the bits before it and a random key
+(Crypto-PAn), so prefixes keep containing what they contained. The key is never saved. Only the
+first octet of a public IPv4 address is drawn from a list, because bit by bit it could become a
+private one. Here too, a new field does not compile until someone decides if it is replaced.
+
 ## The RIB owns export history
 
 A requested refresh marks prefixes for resend. The last advertisement stays

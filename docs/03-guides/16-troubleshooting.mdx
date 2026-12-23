@@ -25,8 +25,9 @@ More detail in the log: `RUST_LOG=ansage=debug` in the unit's environment
 
 `ansage report` collects versions, config, neighbors and recent events in one file, without
 passwords and free text. It also works when ansage is not running. Review the file before you
-share it: it has your addresses, AS numbers and prefixes. See
-[what is in it](/docs/reference/cli#ansage-report---json).
+share it: it has your addresses, AS numbers and prefixes. `ansage report --anonymize` replaces
+them by made-up ones. See
+[what is in it](/docs/reference/cli#ansage-report---anonymize---json).
 
 ## The session does not come up
 

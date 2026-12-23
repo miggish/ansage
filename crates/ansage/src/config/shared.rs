@@ -9,6 +9,8 @@ use std::{
 use ansage_bgp::wire::Prefix;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::IgnoredAny};
 
+use crate::anonymize::{Anonymize, Anonymizer, anonymize};
+
 use super::{
     Action, Community, Config, ExportPolicy, Family, Filter, History, ImportPolicy, Kernel,
     LargeCommunityValue, Neighbor, NeighborRole, PrefixRange, RouteSource, Rule,
@@ -132,6 +134,104 @@ struct SharedRule {
     remove_large_communities: Vec<Written<LargeCommunityValue>>,
     med: Option<u32>,
     local_pref: Option<u32>,
+}
+
+anonymize!(SharedConfig {
+    replace: [
+        router_id,
+        announce,
+        announce_managed,
+        listen,
+        metrics_listen,
+        neighbors,
+        filters
+    ],
+    asn: [asn],
+    keep: [
+        hold_time,
+        connect_retry,
+        max_connect_retry,
+        max_prefix_restart,
+        control_socket,
+        graceful_restart,
+        restart_time,
+        drain_time,
+        kernel,
+        history,
+    ],
+});
+
+anonymize!(SharedNeighbor {
+    replace: [
+        address,
+        next_hop_ipv4,
+        next_hop_ipv6,
+        next_hop_ipv6_link_local,
+        import,
+        export
+    ],
+    asn: [asn],
+    keep: [
+        port,
+        hold_time,
+        description,
+        extended_next_hop,
+        max_prefixes_ipv4,
+        max_prefixes_ipv6,
+        role,
+        strict_role,
+        default_route,
+        password,
+        password_file,
+        ttl_security,
+        graceful_restart,
+        restart_time,
+        passive,
+        drain_prepend,
+        install,
+    ],
+});
+
+anonymize!(SharedRule {
+    replace: [
+        from_neighbor,
+        prefixes,
+        communities,
+        large_communities,
+        add_communities,
+        remove_communities,
+        add_large_communities,
+        remove_large_communities,
+    ],
+    asn: [origin_as, as_path_contains],
+    keep: [
+        source,
+        from_role,
+        as_path_max_len,
+        action,
+        prepend,
+        med,
+        local_pref
+    ],
+});
+
+/// The filters by name.
+impl Anonymize for BTreeMap<String, Vec<SharedRule>> {
+    fn anonymize(&mut self, with: &mut Anonymizer) {
+        *self = std::mem::take(self)
+            .into_iter()
+            .map(|(name, mut rules)| {
+                rules.anonymize(with);
+                (with.filter(&name), rules)
+            })
+            .collect();
+    }
+}
+
+impl<T: Anonymize> Anonymize for Written<T> {
+    fn anonymize(&mut self, with: &mut Anonymizer) {
+        self.0.anonymize(with);
+    }
 }
 
 // The patterns below name every field without `..`: a new setting does not
