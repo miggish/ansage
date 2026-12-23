@@ -990,3 +990,35 @@ async fn history_queries_leave_connections_for_commands() {
     shutdown.send(true).unwrap();
     task.await.unwrap();
 }
+
+/// The daemon confirms a restart and then stops. A reply lost in between
+/// made `ansage upgrade` fail although ansage was restarting.
+#[tokio::test]
+async fn a_shutdown_waits_for_replies_but_not_for_idle_clients() {
+    let (mut ctx, _rib, _reporters) = context();
+    let (tx, mut restarts) = mpsc::channel::<RestartRequest>(1);
+    Arc::get_mut(&mut ctx).unwrap().restart = Some(tx);
+    let path = socket_path("last-reply");
+    let listener = bind(&path).unwrap();
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let task = tokio::spawn(run(listener, path.clone(), ctx, shutdown_rx));
+
+    let mut idle = Client::connect(&path).await;
+    idle.send(r#"{"cmd":"summary"}"#).await;
+    let mut watching = Client::connect(&path).await;
+    watching.send(r#"{"cmd":"watch"}"#).await;
+    let mut client = Client::connect(&path).await;
+    let request = b"{\"cmd\":\"restart\",\"force\":true}\n";
+    client.writer.write_all(request).await.unwrap();
+    let confirm = restarts.recv().await.unwrap();
+
+    let start = std::time::Instant::now();
+    shutdown.send(true).unwrap();
+    // Longer than it takes to end all clients at once.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    confirm.send(Ok(())).unwrap();
+    assert!(client.recv().await["ok"].is_object());
+    task.await.unwrap();
+    assert!(start.elapsed() < LAST_REPLIES, "waited for idle clients");
+    assert!(!path.exists());
+}
