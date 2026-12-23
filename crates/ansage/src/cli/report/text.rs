@@ -10,7 +10,7 @@ use crate::config::REMOVED;
 
 /// Text that `T` can read, written again from the result. Anything else
 /// becomes `<removed>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Checked<T>(String, PhantomData<T>);
 
 impl<T: FromStr + Display> Checked<T> {
@@ -19,6 +19,12 @@ impl<T: FromStr + Display> Checked<T> {
             .parse::<T>()
             .map_or_else(|_| REMOVED.into(), |value| value.to_string());
         Self(text, PhantomData)
+    }
+}
+
+impl<T> Clone for Checked<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), PhantomData)
     }
 }
 
@@ -59,6 +65,83 @@ impl Display for Word {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// A version as this project numbers them. Semver alone allows any words.
+pub struct Release(semver::Version);
+
+impl FromStr for Release {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, ()> {
+        let version: semver::Version = text.parse().map_err(|_| ())?;
+        let candidate = |pre: &str| {
+            pre.strip_prefix("rc.")
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+        };
+        let known = version.build.is_empty() && (version.pre.is_empty() || candidate(&version.pre));
+        known.then_some(Self(version)).ok_or(())
+    }
+}
+
+impl Display for Release {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A network interface: what the kernel allows, in printable ASCII.
+pub struct Interface(String);
+
+impl FromStr for Interface {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, ()> {
+        let valid = text.len() < libc::IFNAMSIZ && text.chars().all(|c| c.is_ascii_graphic());
+        valid.then(|| Self(text.into())).ok_or(())
+    }
+}
+
+impl Display for Interface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Why the kernel refused a route: `EINVAL`, `errno 5` or `io`.
+pub fn is_kernel_error(text: &str) -> bool {
+    let name = |text: &str| {
+        text.len() <= 16 && text.starts_with('E') && text.chars().all(|c| c.is_ascii_uppercase())
+    };
+    let number = text
+        .strip_prefix("errno ")
+        .is_some_and(|n| n.parse::<i32>().is_ok());
+    text == "io" || number || name(text)
+}
+
+/// What the daemon answers when it cannot answer; `N` stands for a number.
+const DAEMON_ERRORS: [&str; 10] = [
+    "ansage is shutting down",
+    "reload is not available",
+    "no reload result within N s",
+    "the RIB is not running",
+    "the RIB did not answer within N s",
+    "the FIB is not running",
+    "the FIB did not answer within N s",
+    "too many clients",
+    crate::control::BUSY,
+    crate::control::NO_KERNEL,
+];
+
+pub fn is_daemon_error(text: &str) -> bool {
+    let mut words = text.split(' ').map(|word| match word.parse::<u32>() {
+        Ok(_) => "N",
+        Err(_) => word,
+    });
+    DAEMON_ERRORS
+        .iter()
+        .any(|known| words.clone().eq(known.split(' ')))
+        && words.all(|word| !word.is_empty())
 }
 
 /// Why a session is down. Ends of the text can come from the neighbor or
@@ -222,6 +305,42 @@ mod tests {
             ("secret", "<removed>"),
         ] {
             assert_eq!(checked::<DownText>(text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn versions_interfaces_and_errors() {
+        for (text, ok) in [
+            ("0.9.0", true),
+            ("0.9.0-rc.1", true),
+            ("1.0.0-SECRET", false),
+            ("1.0.0+SECRET", false),
+        ] {
+            assert_eq!(checked::<Release>(text) == text, ok, "{text}");
+        }
+        for (text, ok) in [
+            ("eth0.100", true),
+            ("wg-site_b", true),
+            ("has space", false),
+            ("longer-than-allowed", false),
+        ] {
+            assert_eq!(checked::<Interface>(text) == text, ok, "{text}");
+        }
+        for (text, ok) in [
+            ("EINVAL", true),
+            ("errno 95", true),
+            ("io", true),
+            ("SECRET", false),
+            ("errno SECRET", false),
+        ] {
+            assert_eq!(is_kernel_error(text), ok, "{text}");
+        }
+        for (text, ok) in [
+            ("the RIB did not answer within 5 s", true),
+            ("the RIB did not answer within SECRET s", false),
+            ("SECRET", false),
+        ] {
+            assert_eq!(is_daemon_error(text), ok, "{text}");
         }
     }
 

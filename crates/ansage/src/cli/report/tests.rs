@@ -88,9 +88,12 @@ fn errors_do_not_quote_the_config_or_the_daemon() {
         let report = serde_json::to_value(report).unwrap();
         assert!(!report.to_string().contains("SECRET"), "{name}: {report:#}");
         assert_eq!(report["unavailable"].as_object().unwrap().len(), 8);
-        // The terminal gets what the daemon says, but no line of the config.
+        // Output on the terminal gets shared too.
+        assert!(
+            full.iter().all(|(_, err)| !err.contains("SECRET")),
+            "{full:?}"
+        );
         let (_, disk) = full.iter().find(|m| m.0 == "config_on_disk").unwrap();
-        assert!(!disk.contains("SECRET"), "{disk}");
         assert!(disk.contains("ansage check -c "), "{disk}");
         if name == "parse.toml" {
             assert!(disk.contains("in line 2"), "{disk}");
@@ -176,5 +179,55 @@ fn values_of_a_bad_reply_are_not_quoted() {
     assert!(
         full.iter().all(|(_, err)| !err.contains("SECRET")),
         "{full:?}"
+    );
+}
+
+/// A newer daemon sends more; the known part is still worth having.
+#[test]
+fn unknown_settings_are_dropped_and_the_rest_is_kept() {
+    let path = config_file(
+        "newer.toml",
+        "asn = 64500\nrouter_id = '192.0.2.1'\n[kernel]\ntable = 200\n[history]\npersist = true",
+    );
+    let config = SharedConfig::from(&Config::load(&path).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    let mut config = serde_json::to_value(config).unwrap();
+    config["new"] = "SECRET".into();
+    config["kernel"]["new"] = "SECRET".into();
+    config["history"]["new"] = "SECRET".into();
+    let report = report(Path::new("/nonexistent"), |request| match request {
+        Request::Config => Ok(serde_json::json!({"path": null, "config": config})),
+        _ => offline(request),
+    });
+    assert!(!report.to_string().contains("SECRET"), "{report:#}");
+    let running = &report["sections"]["running_config"];
+    assert_eq!(running["kernel"]["table"], 200);
+    assert_eq!(running["history"]["persist"], true);
+}
+
+#[test]
+fn kernel_errors_are_complete_and_known() {
+    let report = report(Path::new("/nonexistent"), |request| match request {
+        Request::Fib => Ok(serde_json::json!({
+            "table": 254, "metric": 20, "resolve_via_default": false,
+            "installed_ipv4": 0, "installed_ipv6": 0, "failed": 0, "unresolved": 0,
+            "shadowed": 0, "adopted": 0, "next_hops": [],
+            "errors": {"EINVAL": 1, "io": 2, "errno 95": 3, "SECRET": 4},
+        })),
+        _ => offline(request),
+    });
+    assert_eq!(
+        report["sections"]["kernel_routes"]["errors"],
+        serde_json::json!({"EINVAL": 1, "io": 2, "errno 95": 3, "<removed>": 4})
+    );
+}
+
+/// A pipe would block forever.
+#[test]
+fn only_regular_config_files_are_read() {
+    let report = report(Path::new("/dev/zero"), offline);
+    assert_eq!(
+        report["unavailable"]["config_on_disk"],
+        "not a regular file, or too large"
     );
 }

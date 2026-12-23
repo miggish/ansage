@@ -10,7 +10,7 @@ use ansage_bgp::wire::Prefix;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::IgnoredAny};
 
 use super::{
-    Action, Community, Config, ExportPolicy, Filter, History, ImportPolicy, Kernel,
+    Action, Community, Config, ExportPolicy, Family, Filter, History, ImportPolicy, Kernel,
     LargeCommunityValue, Neighbor, NeighborRole, PrefixRange, RouteSource, Rule,
 };
 
@@ -50,8 +50,8 @@ pub struct SharedConfig {
     restart_time: u16,
     drain_time: u64,
     metrics_listen: Option<SocketAddr>,
-    kernel: Option<Kernel>,
-    history: History,
+    kernel: Option<SharedKernel>,
+    history: SharedHistory,
     #[serde(rename = "neighbor")]
     neighbors: Vec<SharedNeighbor>,
     #[serde(rename = "filter")]
@@ -65,6 +65,24 @@ enum SocketPath {
     Default,
     Off,
     Custom,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SharedKernel {
+    table: u32,
+    metric: u32,
+    families: Vec<Family>,
+    resolve_via_default: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SharedHistory {
+    events: u32,
+    route_events: u32,
+    persist: bool,
+    persist_routes: bool,
+    max_size_mb: u32,
+    max_days: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -162,8 +180,8 @@ impl From<&Config> for SharedConfig {
             restart_time: *restart_time,
             drain_time: *drain_time,
             metrics_listen: *metrics_listen,
-            kernel: kernel.clone(),
-            history: *history,
+            kernel: kernel.as_ref().map(Into::into),
+            history: history.into(),
             neighbors: neighbors.iter().map(Into::into).collect(),
             filters: filters
                 .iter()
@@ -171,6 +189,44 @@ impl From<&Config> for SharedConfig {
                     (name.clone(), rules.iter().map(Into::into).collect())
                 })
                 .collect(),
+        }
+    }
+}
+
+impl From<&Kernel> for SharedKernel {
+    fn from(kernel: &Kernel) -> Self {
+        let Kernel {
+            table,
+            metric,
+            families,
+            resolve_via_default,
+        } = kernel;
+        Self {
+            table: *table,
+            metric: *metric,
+            families: families.clone(),
+            resolve_via_default: *resolve_via_default,
+        }
+    }
+}
+
+impl From<&History> for SharedHistory {
+    fn from(history: &History) -> Self {
+        let History {
+            events,
+            route_events,
+            persist,
+            persist_routes,
+            max_size_mb,
+            max_days,
+        } = history;
+        Self {
+            events: *events,
+            route_events: *route_events,
+            persist: *persist,
+            persist_routes: *persist_routes,
+            max_size_mb: *max_size_mb,
+            max_days: *max_days,
         }
     }
 }

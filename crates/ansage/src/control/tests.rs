@@ -1124,6 +1124,7 @@ async fn reports_have_no_secrets() {
     assert_eq!(down["reason"], "notification received");
     assert_eq!(down["notification"]["subcode"], 2);
     assert_eq!(down["notification"]["shutdown_text"], "<removed>");
+    assert_eq!(down["notification"]["data"], "<removed>");
     let reasons: Vec<&str> = sections["events"]["events"]
         .as_array()
         .unwrap()

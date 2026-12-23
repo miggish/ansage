@@ -18,14 +18,14 @@ use std::{
 };
 
 use ansage_bgp::wire::Prefix;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::client::{self, ClientError};
 use crate::{
     config::{
         Config, ConfigError, DEFAULT_CONTROL_SOCKET, ExportPolicy, ImportPolicy, NeighborRole,
-        Removed, SharedConfig,
+        REMOVED, Removed, SharedConfig,
     },
     control::{
         NO_KERNEL,
@@ -34,7 +34,7 @@ use crate::{
     history::{Kind, time},
     peer::status::Timestamp,
 };
-use text::{Checked, DownText, Issue, Word};
+use text::{Checked, DownText, Interface, Issue, Release, Word};
 
 /// Raised when a field changes its meaning or goes away.
 const SCHEMA_VERSION: u32 = 1;
@@ -50,7 +50,7 @@ pub struct Report {
     generated_at: String,
     cli_version: &'static str,
     /// None: the daemon did not answer.
-    daemon_version: Option<Checked<semver::Version>>,
+    daemon_version: Option<Checked<Release>>,
     note: &'static str,
     /// Not in the report: free text cannot be redacted reliably.
     log_command: &'static str,
@@ -84,7 +84,7 @@ struct System {
 #[derive(Serialize, Deserialize)]
 struct Summary {
     #[serde(skip_serializing)]
-    version: Checked<semver::Version>,
+    version: Checked<Release>,
     asn: u32,
     router_id: Ipv4Addr,
     started: u64,
@@ -220,7 +220,15 @@ struct LastDown {
 struct NotificationCodes {
     code: u8,
     subcode: u8,
+    /// None: it was empty.
+    #[serde(default, deserialize_with = "unless_empty")]
+    data: Option<Removed>,
     shutdown_text: Option<Removed>,
+}
+
+fn unless_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Removed>, D::Error> {
+    let text = Option::<String>::deserialize(deserializer)?;
+    Ok(text.filter(|t| !t.is_empty()).map(|_| Removed))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -298,10 +306,10 @@ struct KernelStatus {
 struct NextHop {
     address: IpAddr,
     link_local: Option<IpAddr>,
-    link_dev: Option<String>,
+    link_dev: Option<Checked<Interface>>,
     id: u32,
     via: Option<IpAddr>,
-    dev: Option<String>,
+    dev: Option<Checked<Interface>>,
     routes: u64,
 }
 
@@ -381,12 +389,15 @@ impl From<ClientError> for Unavailable {
             ClientError::Ansage(text) if text.starts_with("bad request") => {
                 "the running ansage does not know this request".into()
             }
+            ClientError::Ansage(text) if text::is_daemon_error(text) => text.clone(),
             ClientError::Ansage(_) => "ansage answered with an error".into(),
         };
-        Self {
-            shared,
-            full: err.to_string(),
-        }
+        let full = match &err {
+            // The path helps to find the right socket.
+            ClientError::Connect { .. } => err.to_string(),
+            _ => shared.clone(),
+        };
+        Self { shared, full }
     }
 }
 
@@ -406,6 +417,24 @@ fn config_error(path: &Path, err: &ConfigError) -> Unavailable {
         path.display()
     );
     Unavailable { shared, full }
+}
+
+/// The daemon names the path, so it can be anything.
+fn load(path: &Path) -> Section<SharedConfig> {
+    const MAX_SIZE: u64 = 64 << 20;
+    if let Ok(file) = std::fs::metadata(path)
+        && (!file.is_file() || file.len() > MAX_SIZE)
+    {
+        let text = || "not a regular file, or too large".to_string();
+        return Err(Unavailable {
+            shared: text(),
+            full: format!("{}: {}", path.display(), text()),
+        });
+    }
+    match Config::load(path) {
+        Ok(config) => Ok((&config).into()),
+        Err(err) => Err(config_error(path, &err)),
+    }
 }
 
 /// From `TOML parse error at line 2, column 12`.
@@ -484,9 +513,7 @@ fn collect(
         (None, Err(_), _) => None,
     };
     let on_disk: Section<SharedConfig> = match &path {
-        Some(path) => Config::load(path)
-            .map(|config| (&config).into())
-            .map_err(|err| config_error(path, &err)),
+        Some(path) => load(path),
         None => {
             let text = || "the running ansage does not say which file it uses".to_string();
             Err(Unavailable {
@@ -515,11 +542,13 @@ fn collect(
         events: missing.keep("events", read(events)),
     };
     if let Some(KernelRoutes::On(status)) = &mut sections.kernel_routes {
-        let errno = |name: &String| {
-            name.chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-        };
-        status.errors.retain(|name, _| errno(name));
+        let (known, other): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut status.errors)
+            .into_iter()
+            .partition(|(name, _)| text::is_kernel_error(name));
+        status.errors = known;
+        if !other.is_empty() {
+            status.errors.insert(REMOVED.into(), other.values().sum());
+        }
     }
     for event in sections.events.iter_mut().flat_map(|e| &mut e.events) {
         // Also an operator can write "stopped".
@@ -584,7 +613,9 @@ pub fn run(socket: Option<PathBuf>, config: Option<&Path>, json: bool) -> ExitCo
         // Empty when turned off: connecting fails, and the report says so.
         .unwrap_or_else(|| DEFAULT_CONTROL_SOCKET.into());
     let now = Timestamp::now();
-    let (report, missing) = collect(config, now, |request| client::request(&socket, request));
+    let (report, missing) = collect(config, now, |request| {
+        client::request_bounded(&socket, request)
+    });
     let mut text = serde_json::to_string_pretty(&report).expect("a report serializes");
     text.push('\n');
     if json {
