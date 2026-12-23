@@ -133,6 +133,39 @@ source scripts/publish-release.sh
                 for flag in ["--prerelease", "--latest=false"]:
                     self.assertEqual(flag in result.stdout, "-rc." in tag)
 
+    def test_written_notes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/publish-release.sh", root / "scripts")
+            notes = root / ".github/release-notes"
+            notes.mkdir(parents=True)
+            (notes / "v1.0.0.md").write_text("Notes")
+            harness = """
+gh() {
+    case "$1" in
+        api) echo commit ;;
+        release) printf '%s\\n' "$@" ;;
+        *) exit 1 ;;
+    esac
+}
+source scripts/publish-release.sh
+"""
+            for tag, written in [("v1.0.0", True), ("v1.0.0-rc.2", True), ("v1.0.1", False)]:
+                with self.subTest(tag=tag):
+                    result = subprocess.run(
+                        ["bash", "-c", harness], cwd=root, capture_output=True, text=True,
+                        env=dict(os.environ, GITHUB_REPOSITORY="fixture/repo",
+                                 GITHUB_SHA="commit", GITHUB_REF_NAME=tag),
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    args = result.stdout.splitlines()
+                    self.assertIn("--generate-notes", args)
+                    self.assertEqual("--notes-file" in args, written)
+                    if written:
+                        file = root / args[args.index("--notes-file") + 1]
+                        self.assertEqual(file.read_text(), "Notes")
+
 
 class PrepareRelease(unittest.TestCase):
     def setUp(self):

@@ -33,6 +33,17 @@ The release tests use Python 3.11 or later, Bash and jq. Run
 `python3 scripts/test-prepare-release.py` to test version planning,
 reference updates and publication with simulated Git and GitHub writes.
 
+## Release notes
+
+Every pull request says in its **Release note** section what users need to know.
+Before a release with new features, turn these sections into
+`.github/release-notes/vX.Y.Z.md` on `main`. Start with what users can do now, then what to know
+before upgrading or downgrading.
+
+The release puts this text above the list of pull requests that GitHub generates, so leave
+out the changelog link. A release candidate uses the file of its stable version. Without a
+file, the release has only the generated list, which is enough for small fixes.
+
 ## Before tagging
 
 Run `just check` and the interoperability tests. Use `just install-test`
