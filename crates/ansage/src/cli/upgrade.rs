@@ -138,9 +138,12 @@ fn upgrade(socket: &Path, json: bool, options: &Options) -> Result<bool, String>
             release.restore()?;
             return Err(format!("{err}; nothing was restarted or changed"));
         }
-        // The connection broke: ansage may be restarting. Waiting tells.
-        (Err(_), Some(_)) => {}
-        (Err(err), None) => return Err(err.to_string()),
+        (Err(err @ (ClientError::Ansage(_) | ClientError::Connect { .. })), None) => {
+            return Err(err.to_string());
+        }
+        // The connection broke: ansage may be restarting. Up to 0.8 it could
+        // stop before it had sent its reply. Waiting tells.
+        (Err(_), _) => {}
     }
     let restarted = wait(socket, json, &plan["started"], &waiting, timeout);
     let ok = restarted.ok();

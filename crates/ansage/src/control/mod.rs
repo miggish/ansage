@@ -52,6 +52,8 @@ const MAX_CONNECTIONS: usize = 16;
 const MAX_STREAMS: usize = 8;
 /// A client that sends nothing for this long is dropped.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a shutdown waits for replies that are on their way.
+const LAST_REPLIES: Duration = Duration::from_secs(1);
 /// The RIB may be busy with a full table; give up after this.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// A reload stops changed neighbors (each within a few seconds).
@@ -152,6 +154,8 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
 }
 
 /// Serves clients until `shutdown` flips to true, then removes the socket.
+/// Requests being answered get [`LAST_REPLIES`] for it: the reply to
+/// `restart` is what tells `ansage upgrade` that the shutdown is its own.
 pub async fn run(
     listener: UnixListener,
     path: PathBuf,
@@ -167,7 +171,8 @@ pub async fn run(
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => match slots.clone().try_acquire_owned() {
                     Ok(slot) => {
-                        clients.spawn(serve(stream, ctx.clone(), slot, streams.clone()));
+                        let stopping = shutdown.clone();
+                        clients.spawn(serve(stream, ctx.clone(), slot, streams.clone(), stopping));
                     }
                     Err(_) => {
                         debug!("too many control clients, refusing one");
@@ -183,8 +188,10 @@ pub async fn run(
             Some(_) = clients.join_next(), if !clients.is_empty() => {}
         }
     }
-    clients.abort_all();
     drop(listener);
+    let answered = async { while clients.join_next().await.is_some() {} };
+    let _ = tokio::time::timeout(LAST_REPLIES, answered).await;
+    clients.abort_all();
     if let Err(err) = std::fs::remove_file(&path) {
         warn!(%err, path = %path.display(), "cannot remove the control socket");
     }
@@ -200,6 +207,7 @@ async fn serve(
     ctx: Arc<Context>,
     slot: OwnedSemaphorePermit,
     streams: Arc<Semaphore>,
+    mut stopping: watch::Receiver<bool>,
 ) {
     let user = stream.peer_cred().ok().map(|cred| cred.uid());
     let (reader, mut writer) = stream.into_split();
@@ -208,7 +216,10 @@ async fn serve(
     loop {
         line.clear();
         let limited = (&mut reader).take(MAX_LINE as u64 + 1);
-        let read = tokio::time::timeout(IDLE_TIMEOUT, read_line(limited, &mut line)).await;
+        let read = tokio::select! {
+            read = tokio::time::timeout(IDLE_TIMEOUT, read_line(limited, &mut line)) => read,
+            _ = stopping.wait_for(|stop| *stop) => return,
+        };
         match read {
             Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
             Ok(Ok(_)) => {}
@@ -227,7 +238,10 @@ async fn serve(
                 return;
             };
             drop(slot);
-            stream::run(&ctx, request, reader, writer).await;
+            tokio::select! {
+                _ = stream::run(&ctx, request, reader, writer) => {}
+                _ = stopping.wait_for(|stop| *stop) => {}
+            }
             return;
         }
         let reply = handle(&ctx, user, &line).await;
