@@ -120,25 +120,28 @@ impl PeerConfig {
             start_disabled: false,
         }
     }
+}
 
-    /// Our next hops for a session whose TCP connection uses `local`.
-    fn next_hops(&self, local: IpAddr) -> (Option<Ipv4Addr>, Option<Ipv6Addr>) {
-        let v4 = self.next_hop_ipv4.or(match local {
-            IpAddr::V4(addr) => Some(addr),
-            IpAddr::V6(addr) => addr.to_ipv4_mapped(),
-        });
-        // A link-local session address cannot be the (global) MP next hop
-        // (RFC 2545 §3); then `next_hop_ipv6` has to be configured.
-        let v6 = self.next_hop_ipv6.or(match local {
-            IpAddr::V6(addr)
-                if addr.to_ipv4_mapped().is_none() && !addr.is_unicast_link_local() =>
-            {
-                Some(addr)
-            }
-            _ => None,
-        });
-        (v4, v6)
-    }
+/// Our next hops for a session whose TCP connection uses `local`, unless
+/// they are configured (`ipv4`, `ipv6`).
+pub fn next_hops(
+    ipv4: Option<Ipv4Addr>,
+    ipv6: Option<Ipv6Addr>,
+    local: IpAddr,
+) -> (Option<Ipv4Addr>, Option<Ipv6Addr>) {
+    let v4 = ipv4.or(match local {
+        IpAddr::V4(addr) => Some(addr),
+        IpAddr::V6(addr) => addr.to_ipv4_mapped(),
+    });
+    // A link-local session address cannot be the (global) MP next hop
+    // (RFC 2545 §3); then `next_hop_ipv6` has to be configured.
+    let v6 = ipv6.or(match local {
+        IpAddr::V6(addr) if addr.to_ipv4_mapped().is_none() && !addr.is_unicast_link_local() => {
+            Some(addr)
+        }
+        _ => None,
+    });
+    (v4, v6)
 }
 
 /// Runs the session until `stop` carries a request (the Cease to end the
@@ -228,7 +231,8 @@ pub async fn run(
                     if let Some(c) = &conn {
                         _crash_reg = Some(register_crash(c, &peer, fsm.negotiated()));
                         let (tx, rx) = mpsc::channel(2);
-                        let (next_hop_ipv4, next_hop_ipv6) = config.next_hops(c.local.ip());
+                        let (next_hop_ipv4, next_hop_ipv6) =
+                            next_hops(config.next_hop_ipv4, config.next_hop_ipv6, c.local.ip());
                         let link = shared_link(c.local, config.addr.ip());
                         let link_local = config
                             .next_hop_ipv6_link_local

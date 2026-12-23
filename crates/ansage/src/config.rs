@@ -477,6 +477,22 @@ impl PrefixRange {
             _ => false,
         }
     }
+
+    /// Some prefix is in both ranges.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        let (outer, inner) = if self.prefix.prefix_len() <= other.prefix.prefix_len() {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let any_length = Self {
+            min_len: 0,
+            max_len: u8::MAX,
+            ..*outer
+        };
+        self.min_len.max(other.min_len) <= self.max_len.min(other.max_len)
+            && any_length.contains(&inner.prefix)
+    }
 }
 
 impl TryFrom<String> for PrefixRange {

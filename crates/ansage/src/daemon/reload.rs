@@ -3,7 +3,10 @@
 
 use std::{net::SocketAddr, time::Duration};
 
-use crate::{config::Config, control::ReloadAction};
+use crate::{
+    config::{Config, Kernel, Neighbor},
+    control::{PlannedReload, ReloadAction},
+};
 use ansage_bgp::wire::{Notification, Prefix, cease_subcode, error_code};
 use bytes::Bytes;
 use serde_json::{Value, json};
@@ -12,13 +15,14 @@ use tracing::{error, info, warn};
 
 use super::{
     Daemon, Plan,
+    change_id::ChangeIds,
     peer::Peer,
     plan,
     systemd::{self, ready, sd_notify},
 };
 use crate::{
     peer::{StopRequest, status::NeighborInfo},
-    rib::{PeerSettings, PrefixReload, RibMsg, SourceId},
+    rib::{NeighborChange, PeerSettings, PrefixReload, RibMsg, SourceId, Target, TargetNeighbor},
 };
 
 impl Daemon {
@@ -32,6 +36,61 @@ impl Daemon {
         }
 
         Ok((new, plan))
+    }
+
+    /// The neighbors and prefixes as [`Daemon::apply`] would leave them.
+    fn target(&self, new: &Config, plan: &Plan) -> Target {
+        let mut next_id = self.next_id;
+        let target = |peer, change, disabled, config: &Config, n: &Neighbor| TargetNeighbor {
+            peer,
+            address: n.socket_addr(),
+            change,
+            disabled,
+            settings: PeerSettings::new(config, n),
+            next_hop_ipv4: n.next_hop_ipv4,
+            next_hop_ipv6: n.next_hop_ipv6,
+            next_hop_ipv6_link_local: n.next_hop_ipv6_link_local,
+            extended_next_hop: n.extended_next_hop,
+        };
+        let mut neighbors = Vec::new();
+        for n in &new.neighbors {
+            let key = n.socket_addr();
+            let running = self.peers.iter().find(|p| p.neighbor.socket_addr() == key);
+            let (id, change, disabled) = match (running, self.stopped.get(&key)) {
+                (Some(peer), _) => {
+                    let change = if plan.restarted.contains(&key) {
+                        NeighborChange::Restarted
+                    } else if plan.updated.contains(&key) {
+                        NeighborChange::Updated
+                    } else {
+                        NeighborChange::None
+                    };
+                    (peer.id, change, peer.handle.status.borrow().disabled)
+                }
+                (None, Some(&(id, disabled))) => (id, NeighborChange::Added, disabled),
+                (None, None) => {
+                    next_id = next_id.saturating_add(1);
+                    (next_id, NeighborChange::Added, false)
+                }
+            };
+            neighbors.push(target(id, change, disabled, new, n));
+        }
+        for peer in &self.peers {
+            if plan.removed.contains(&peer.neighbor.socket_addr()) {
+                let (change, n) = (NeighborChange::Removed, &peer.neighbor);
+                neighbors.push(target(peer.id, change, false, &self.config, n));
+            }
+        }
+        Target {
+            neighbors,
+            announce: plan.announce.clone(),
+            withdraw: plan.withdraw.clone(),
+            managed: new.announce_managed.clone(),
+            install_families: new
+                .kernel
+                .as_ref()
+                .map_or([false; 2], Kernel::install_families),
+        }
     }
 
     async fn apply(
@@ -219,6 +278,7 @@ pub(super) struct Reloads {
     pending: Option<Pending>,
     outcome: Option<&'static str>,
     error: Option<String>,
+    ids: ChangeIds,
 }
 
 impl Reloads {
@@ -299,7 +359,7 @@ impl Reloads {
     ) -> Result<Value, String> {
         let notify = matches!(
             action,
-            ReloadAction::Apply | ReloadAction::Timed(_) | ReloadAction::Rollback
+            ReloadAction::Apply { .. } | ReloadAction::Timed { .. } | ReloadAction::Rollback
         );
         if notify {
             sd_notify(&systemd::reloading());
@@ -309,6 +369,20 @@ impl Reloads {
             ready(&daemon.config);
         }
         result
+    }
+
+    /// Refuses `new` if it, or the running config, is not what the preview
+    /// with the ID `expect` was about.
+    fn check(&mut self, daemon: &Daemon, new: &Config, expect: Option<&str>) -> Result<(), String> {
+        match expect {
+            Some(id) if self.ids.id(&daemon.config, new)? != id => Err(
+                "not reloaded: this is not the ID of the running configuration and the file as \
+                 they are now. One of them changed, or ansage restarted. Run ansage reload \
+                 --impact again"
+                    .into(),
+            ),
+            _ => Ok(()),
+        }
     }
 
     async fn dispatch(
@@ -330,6 +404,13 @@ impl Reloads {
         match action {
             ReloadAction::Status(disk) => Ok(self.status(daemon, disk.as_deref())),
             ReloadAction::Preview => Ok(json!(daemon.prepare_reload()?.1)),
+            ReloadAction::Impact(sender) => {
+                let (new, plan) = daemon.prepare_reload()?;
+                let id = self.ids.id(&daemon.config, &new)?;
+                let target = daemon.target(&new, &plan);
+                let _ = sender.send(PlannedReload { id, plan, target });
+                Ok(Value::Null)
+            }
             ReloadAction::Confirm => {
                 let pending = self
                     .pending
@@ -382,8 +463,9 @@ impl Reloads {
             _ if self.pending() => {
                 Err("reload awaiting confirmation; use ansage confirm or ansage rollback".into())
             }
-            ReloadAction::Apply => {
+            ReloadAction::Apply { expect } => {
                 let (config, changes) = daemon.prepare_reload()?;
+                self.check(daemon, &config, expect.as_deref())?;
                 let retrying = !daemon.stopped.is_empty();
                 let applied = reload_logged(daemon, config, changes, PrefixReload::Apply)
                     .await
@@ -402,8 +484,9 @@ impl Reloads {
                 }
                 Ok(json!(applied))
             }
-            ReloadAction::Timed(seconds) => {
+            ReloadAction::Timed { seconds, expect } => {
                 let (config, changes) = daemon.prepare_reload()?;
+                self.check(daemon, &config, expect.as_deref())?;
                 if changes.is_empty() {
                     return Err("no changes to confirm".into());
                 }
@@ -523,12 +606,15 @@ asn=64502",
         let (mut daemon, _rx) = missing_peers("timeout");
         let mut reloads = Reloads::default();
         reloads
-            .dispatch(&mut daemon, ReloadAction::Apply)
+            .dispatch(&mut daemon, ReloadAction::Apply { expect: None })
             .await
             .unwrap();
         assert_disabled(&daemon).await;
         std::fs::write(&daemon.path, "asn=64500\nrouter_id='192.0.2.1'\n").unwrap();
-        let trial = || ReloadAction::Timed(30u32.try_into().unwrap());
+        let trial = || ReloadAction::Timed {
+            seconds: 30u32.try_into().unwrap(),
+            expect: None,
+        };
         reloads.dispatch(&mut daemon, trial()).await.unwrap();
         assert!(daemon.peers.is_empty());
         reloads.expire(&mut daemon).await;
@@ -551,7 +637,7 @@ asn=64502",
         let mut reloads = Reloads::default();
         reloads.record("rollback_failed", Some("listener unavailable".into()));
         reloads
-            .dispatch(&mut daemon, ReloadAction::Apply)
+            .dispatch(&mut daemon, ReloadAction::Apply { expect: None })
             .await
             .unwrap();
         assert_disabled(&daemon).await;
@@ -559,6 +645,53 @@ asn=64502",
         assert_eq!(daemon.next_id, 2);
         assert!(!daemon.recovery.as_ref().unwrap().saved());
         assert_eq!(reloads.outcome, Some("applied"));
+        daemon.stop_all(Exit::Stopped).await;
+        std::fs::remove_dir_all(daemon.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn expect_reloads_only_what_the_preview_showed() {
+        let (mut daemon, _rx) = missing_peers("expect");
+        daemon.recovery = None;
+        let mut reloads = Reloads::default();
+        let base = std::fs::read_to_string(&daemon.path).unwrap();
+        let write = |daemon: &Daemon, drain: u64| {
+            std::fs::write(&daemon.path, format!("drain_time={drain}\n{base}")).unwrap();
+        };
+        write(&daemon, 5);
+        let (tx, mut planned) = oneshot::channel();
+        reloads
+            .dispatch(&mut daemon, ReloadAction::Impact(tx))
+            .await
+            .unwrap();
+        let PlannedReload { id, plan, target } = planned.try_recv().unwrap();
+        assert_eq!(plan.drain_time, Some(5));
+        let peers = target.neighbors.iter().map(|n| (n.peer, n.disabled));
+        assert_eq!(peers.collect::<Vec<_>>(), [(1, true), (2, true)]);
+        let expect = Some(id);
+
+        let apply = || ReloadAction::Apply {
+            expect: expect.clone(),
+        };
+        let trial = || ReloadAction::Timed {
+            seconds: 30u32.try_into().unwrap(),
+            expect: expect.clone(),
+        };
+        write(&daemon, 6);
+        for action in [apply(), trial()] {
+            let err = reloads.dispatch(&mut daemon, action).await.unwrap_err();
+            assert!(err.contains("not reloaded"), "{err}");
+        }
+        assert!(daemon.peers.is_empty());
+        assert_eq!(daemon.config.drain_time, 0);
+        assert!(!reloads.pending());
+
+        write(&daemon, 5);
+        reloads.dispatch(&mut daemon, apply()).await.unwrap();
+        assert_eq!(daemon.config.drain_time, 5);
+        // The running config is another one now.
+        let err = reloads.dispatch(&mut daemon, apply()).await.unwrap_err();
+        assert!(err.contains("not reloaded"), "{err}");
         daemon.stop_all(Exit::Stopped).await;
         std::fs::remove_dir_all(daemon.path.parent().unwrap()).unwrap();
     }
@@ -589,7 +722,10 @@ asn=64502",
                 handles: Default::default(),
             };
             let mut reloads = Reloads::default();
-            let action = ReloadAction::Timed(30u32.try_into().unwrap());
+            let action = ReloadAction::Timed {
+                seconds: 30u32.try_into().unwrap(),
+                expect: None,
+            };
             // Lose the apply acknowledgement. The inverse plan should still
             // withdraw the prefix, even when the candidate file hasn't changed.
             let consumer = async {

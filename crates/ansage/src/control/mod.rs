@@ -10,6 +10,7 @@
 mod answer;
 mod diagnostics;
 pub(crate) mod events;
+mod impact;
 pub mod proto;
 mod stream;
 
@@ -35,10 +36,11 @@ use tokio::{
 use tracing::{debug, warn};
 
 use crate::{
+    daemon::Plan,
     fib::FibMsg,
     history::{Disk, Log},
     peer::status::{PeerHandle, Timestamp},
-    rib::RibMsg,
+    rib::{RibMsg, Target},
 };
 use proto::{Envelope, Reply};
 
@@ -68,6 +70,8 @@ pub struct Context {
     pub rib: mpsc::WeakSender<RibMsg>,
     pub log: Log,
     pub queries: events::Queries,
+    /// One reload preview runs at a time.
+    pub previews: Semaphore,
     /// Saves events to files; None: nowhere to save them.
     pub disk: Option<Disk>,
     /// The FIB thread, with `[kernel]`.
@@ -83,10 +87,25 @@ pub struct Context {
 pub enum ReloadAction {
     Status(Option<Box<crate::config::Config>>),
     Preview,
-    Apply,
-    Timed(std::num::NonZeroU32),
+    /// Like `Preview`, and what computing the impact needs, to the sender.
+    Impact(oneshot::Sender<PlannedReload>),
+    Apply {
+        /// Only if this is still the ID of the running and the new config.
+        expect: Option<String>,
+    },
+    Timed {
+        seconds: std::num::NonZeroU32,
+        expect: Option<String>,
+    },
     Confirm,
     Rollback,
+}
+
+pub struct PlannedReload {
+    /// For [`ReloadAction::Apply`].
+    pub id: String,
+    pub plan: Plan,
+    pub target: Target,
 }
 
 pub struct ReloadRequest {

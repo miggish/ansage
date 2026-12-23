@@ -84,6 +84,15 @@ pub enum Command {
         /// Show confirmation time, last outcome and configuration on disk.
         #[arg(long, conflicts_with_all = ["dry_run", "confirm_within"])]
         status: bool,
+        /// Also compute what the reload would change: routes to each
+        /// neighbor, own prefixes and the kernel. Applies nothing. Exits
+        /// with 2 when there are warnings.
+        #[arg(long, conflicts_with_all = ["confirm_within", "status"])]
+        impact: bool,
+        /// Reload only if the running config and the file are still those of
+        /// the preview with this ID.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["dry_run", "impact", "status"])]
+        expect: Option<String>,
     },
     /// Keep a pending timed reload.
     Confirm,
@@ -300,22 +309,34 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
             dry_run,
             confirm_within,
             status,
+            impact,
+            expect,
         } => {
             if status {
                 return call(socket, json, Request::ReloadStatus, show::reload_status);
             }
+            if impact {
+                return call(socket, json, Request::ReloadImpact, show::impact);
+            }
             if let Some(seconds) = confirm_within {
-                return call(socket, json, Request::ReloadConfirmed { seconds }, |v| {
+                let request = match expect {
+                    Some(id) => Request::ReloadExpected {
+                        id,
+                        seconds: Some(seconds),
+                    },
+                    None => Request::ReloadConfirmed { seconds },
+                };
+                return call(socket, json, request, |v| {
                     format!(
                         "{}Run ansage confirm within {seconds}s or the running config will roll back. The file stays unchanged.\n",
                         show::reload(v, false)
                     )
                 });
             }
-            let request = if dry_run {
-                Request::ReloadPreview
-            } else {
-                Request::Reload
+            let request = match expect {
+                Some(id) => Request::ReloadExpected { id, seconds: None },
+                None if dry_run => Request::ReloadPreview,
+                None => Request::Reload,
             };
             call(socket, json, request, |reply| show::reload(reply, dry_run))
         }
@@ -408,7 +429,11 @@ fn call(
     request: Request,
     text: impl FnOnce(&serde_json::Value) -> String,
 ) -> ExitCode {
-    let doctor = matches!(request, Request::Doctor);
+    let problems: fn(&serde_json::Value) -> bool = match request {
+        Request::Doctor => |reply| reply["healthy"] != true,
+        Request::ReloadImpact => |reply| reply["warnings"].as_array().is_none_or(|w| !w.is_empty()),
+        _ => |_| false,
+    };
     let reply = match client::request(socket, request) {
         Ok(reply) => reply,
         Err(err) => {
@@ -423,7 +448,7 @@ fn call(
     } else {
         print!("{}", text(&reply));
     }
-    if doctor && reply["healthy"] != true {
+    if problems(&reply) {
         ExitCode::from(2)
     } else {
         ExitCode::SUCCESS

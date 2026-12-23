@@ -6,6 +6,7 @@ description: Apply config changes without a restart; only what changed touches t
 ```sh
 ansage reload --dry-run          # preview only
 ansage reload --dry-run --json   # the plan for automation
+ansage reload --impact           # what it changes for the neighbors
 ansage reload          # or SIGHUP, or systemctl reload ansage
 ```
 
@@ -33,7 +34,8 @@ A new export policy re-checks every route for that neighbor and sends only the d
 new import policy, ansage asks the neighbor to send its routes again (ROUTE-REFRESH), so the new
 filter sees them all; a neighbor without route refresh is reconnected instead. `ansage reload` lists these
 neighbors under "Neighbors updated without reconnecting". To see what a changed filter will do
-before you reload, use [`ansage test --offline`](/docs/guides/test#before-a-change---offline).
+before you reload, use [`ansage test --offline`](/docs/guides/test#before-a-change---offline)
+for one route or `ansage reload --impact` for all of them.
 
 <Callout type="warn" title="Needs a restart">
 `asn`, `router_id`, `listen`, `control_socket` and `metrics_listen` need a restart; a reload
@@ -41,6 +43,73 @@ that changes them is refused as a whole, like an invalid file.
 </Callout>
 
 The installer applies a new config the same way: checked with the new binary, then reloaded.
+
+## See the impact first
+
+`ansage reload --impact` computes from the routes ansage has now what the reload would change, and
+applies nothing. Here a new export filter would send a provider far too much:
+
+```txt
+$ ansage reload --impact
+Preview 5f0c9a1be2774d38, 2026-12-23 18:04:11Z, nothing applied
+Neighbors updated without reconnecting: 198.51.100.1:179
+
+198.51.100.1:179
+  sends: 2 now, 1,204 after
+    1,202 new: 203.0.113.0/26, 203.0.113.64/26, 203.0.113.128/26, 203.0.113.192/26, 2001:db8:1::/48, ...
+  receives: 0 now, 0 after
+
+198.51.100.2:179
+  sends: 2 now, 2 after
+  receives: 1,202 now, 1,202 after
+
+Own prefixes:
+  192.0.2.0/24: neighbors: 2 now, 2 after
+  2001:db8:2::/48: neighbors: 2 now, 2 after
+
+Warnings:
+  - 198.51.100.1:179 gets 1204 routes instead of 2
+
+Apply this configuration: ansage reload --expect 5f0c9a1be2774d38
+```
+
+- **sends** is what ansage sends to the neighbor, **receives** what it uses of the routes the neighbor
+  sends. With `[kernel]`, the routes in the kernel are listed too.
+- The preview starts from the running state: a prefix you withdrew at runtime counts as withdrawn.
+- For a neighbor without a session, the numbers are for the time when it is up. A neighbor whose
+  session restarts is expected to send the same routes again.
+
+The exit status is 2 when there is a warning:
+
+| Warning | When |
+|---|---|
+| more routes | a neighbor gets at least 10 times as many routes, and at least 100 more |
+| no routes | a neighbor that gets routes now gets none |
+| own prefix | one of your prefixes goes to no neighbor any more |
+| session restart | a session goes down and comes back |
+| unknown routes | a neighbor may send more routes, and others could receive them |
+
+### What a preview cannot know
+
+ansage does not keep the routes an import filter rejects, or how a route looked before a rule changed
+it. After a change to an import filter, some results are therefore open:
+
+- **at least** N: N routes are certain, there may be more.
+- **uncertain**: a route the neighbor gets now or could get, but which depends on something
+  unknown. These are not in the "at least" number.
+- *could also receive new routes from* a neighbor: that neighbor may send routes that are not stored
+  now, and the export filter could pass them on.
+
+Routes keep changing. The numbers are from the moment of the preview, and it says how many best
+routes changed while it was computed. With a full table it takes a few seconds; routing continues
+meanwhile.
+
+### Apply what you previewed
+
+`ansage reload --expect ID` reloads only if the running config and the file are still those of the
+preview, also after someone else edited the file or reloaded. Otherwise nothing changes and the exit
+status is 1. It works together with `--confirm-within`. An ID is no longer valid after a restart of ansage. It does
+not cover routes: they may have changed since the preview.
 
 ## Roll back if you lose access
 

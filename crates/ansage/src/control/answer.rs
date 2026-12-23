@@ -116,7 +116,7 @@ pub(super) async fn answer_user(
         Request::Watch(_) => Err("watch answers with a stream, only on the control socket".into()),
         Request::History(history) => super::events::history(ctx, &history, user.is_some()).await,
         Request::Fib => json(ask_fib(ctx, FibQuery::Status).await?),
-        Request::Reload => reload(ctx, ReloadAction::Apply).await,
+        Request::Reload => reload(ctx, ReloadAction::Apply { expect: None }).await,
         Request::ReloadStatus => {
             // Keep file I/O out of the daemon loop that owns the rollback
             // timer. Never include parser diagnostics (which can quote secrets)
@@ -130,7 +130,19 @@ pub(super) async fn answer_user(
             reload(ctx, ReloadAction::Status(disk)).await
         }
         Request::ReloadPreview => reload(ctx, ReloadAction::Preview).await,
-        Request::ReloadConfirmed { seconds } => reload(ctx, ReloadAction::Timed(seconds)).await,
+        Request::ReloadImpact => super::impact::impact(ctx).await,
+        Request::ReloadExpected { id, seconds } => {
+            let expect = Some(id);
+            let action = match seconds {
+                Some(seconds) => ReloadAction::Timed { seconds, expect },
+                None => ReloadAction::Apply { expect },
+            };
+            reload(ctx, action).await
+        }
+        Request::ReloadConfirmed { seconds } => {
+            let expect = None;
+            reload(ctx, ReloadAction::Timed { seconds, expect }).await
+        }
         Request::Confirm => reload(ctx, ReloadAction::Confirm).await,
         Request::Rollback => reload(ctx, ReloadAction::Rollback).await,
         Request::Doctor => super::diagnostics::doctor(ctx, &peers).await,

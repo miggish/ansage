@@ -19,6 +19,7 @@
 
 mod export;
 mod fib;
+mod impact;
 mod import;
 mod msg;
 mod own;
@@ -29,6 +30,10 @@ pub mod table;
 mod trace;
 
 pub use export::encode_batch;
+pub use impact::{
+    ChangedMeanwhile, ImpactWarning, NeighborChange, NeighborImpact, OwnImpact, RouteDiff,
+    Run as ImpactRun, Target, TargetNeighbor,
+};
 pub use msg::{
     ExportBatch, PeerMsg, PeerRibStatus, PeerSettings, PeerUp, PrefixReload, Query, RibConfig,
     RibMsg, RibSummary, RouteInfo, RoutePage, Stats,
@@ -60,6 +65,7 @@ use crate::{
     history::{Data, Log, Source},
     policy,
 };
+use export::Neighbors;
 use fib::FibOut;
 use pool::{AttrId, AttrPool};
 use table::{DecisionProcess, SourceInfo, Table};
@@ -162,6 +168,8 @@ pub struct Rib {
     /// start: never installed, also before activation or after a withdraw (a
     /// withdrawn anycast prefix must not be routed to another site).
     protected: HashSet<Prefix>,
+    /// Since the start.
+    changes: impact::ChangedMeanwhile,
 }
 
 fn family_index(afi: Afi) -> usize {
@@ -185,6 +193,7 @@ impl Rib {
             log: Log::new(0, 0),
             unreachable: HashSet::new(),
             protected: HashSet::new(),
+            changes: impact::ChangedMeanwhile::default(),
         };
         // Kept in the config for summaries; a handful of prefixes.
         for prefix in rib.config.announce.clone() {
@@ -207,33 +216,6 @@ impl Rib {
     /// The sender for a peer's messages, while its session is up.
     pub fn sender(&self, peer: SourceId) -> Option<&mpsc::Sender<PeerMsg>> {
         self.peers.get(&peer).map(|p| &p.up.tx)
-    }
-
-    /// Where a route from `source` came from, as policy sees it.
-    fn policy_source(&self, source: SourceId) -> policy::Source {
-        if source == LOCAL {
-            return policy::Source::Own;
-        }
-        let settings = self.config.peers.get(&source);
-        let role = settings.and_then(|s| s.role);
-        let (addr, ibgp) = match (self.peers.get(&source), self.stale.get(&source), settings) {
-            (Some(state), _, _) => (state.up.addr, state.up.info.negotiated.ibgp),
-            (None, Some(stale), _) => (stale.info.addr, stale.info.ibgp),
-            (None, None, Some(s)) => (
-                s.address.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
-                s.asn == self.config.local_asn,
-            ),
-            (None, None, None) => (IpAddr::V4(Ipv4Addr::UNSPECIFIED), false),
-        };
-        policy::Source::Learned { addr, role, ibgp }
-    }
-
-    /// A session to a neighbor with role "provider" is up: neighbors with
-    /// `default_route` get one.
-    fn provider_up(&self) -> bool {
-        self.peers
-            .values()
-            .any(|p| p.settings.role == Some(NeighborRole::Provider))
     }
 
     /// Applies one message; messages for peers go to `out`.
@@ -332,6 +314,32 @@ impl Rib {
     }
 }
 
+impl Neighbors for Rib {
+    fn policy_source(&self, source: SourceId) -> policy::Source {
+        if source == LOCAL {
+            return policy::Source::Own;
+        }
+        let settings = self.config.peers.get(&source);
+        let role = settings.and_then(|s| s.role);
+        let (addr, ibgp) = match (self.peers.get(&source), self.stale.get(&source), settings) {
+            (Some(state), _, _) => (state.up.addr, state.up.info.negotiated.ibgp),
+            (None, Some(stale), _) => (stale.info.addr, stale.info.ibgp),
+            (None, None, Some(s)) => (
+                s.address.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+                s.asn == self.config.local_asn,
+            ),
+            (None, None, None) => (IpAddr::V4(Ipv4Addr::UNSPECIFIED), false),
+        };
+        policy::Source::Learned { addr, role, ibgp }
+    }
+
+    fn provider_up(&self) -> bool {
+        self.peers
+            .values()
+            .any(|p| p.settings.role == Some(NeighborRole::Provider))
+    }
+}
+
 /// The decision process over the current peers.
 fn prefer<'a>(
     pool: &'a AttrPool,
@@ -401,3 +409,6 @@ async fn sleep_until(deadline: Option<Instant>) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod impact_tests;

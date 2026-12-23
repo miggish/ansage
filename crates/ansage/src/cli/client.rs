@@ -14,6 +14,8 @@ use crate::control::proto::{Envelope, Reply, Request, VERSION};
 
 /// Longer than the server's RIB and reload timeouts, so its error message wins.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// A reload preview goes through every route of a full table.
+const IMPACT_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Error)]
 pub enum ClientError {
@@ -59,7 +61,11 @@ fn open(path: &Path, request: Request) -> Result<BufReader<UnixStream>, ClientEr
         path: path.to_owned(),
         source,
     })?;
-    stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
+    let timeout = match request {
+        Request::ReloadImpact => IMPACT_TIMEOUT,
+        _ => REPLY_TIMEOUT,
+    };
+    stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(REPLY_TIMEOUT))?;
     let mut line = serde_json::to_vec(&Envelope {
         v: VERSION,

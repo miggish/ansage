@@ -65,6 +65,17 @@ export interface ReloadStatus {
     managed_prefixes?: Array<string>;
 }
 
+export interface ImpactReply {
+    id: string;
+    now: number;
+    plan: Plan;
+    neighbors: Array<NeighborImpact>;
+    own: Array<OwnImpact>;
+    kernel: RouteDiff | null;
+    warnings: Array<ImpactWarning>;
+    meanwhile: ChangedMeanwhile;
+}
+
 export interface HistoryReply {
     started: number;
     now: number;
@@ -238,6 +249,45 @@ export interface KernelReport {
     unresolved: number;
 }
 
+export interface NeighborImpact {
+    address: string;
+    change: string;
+    session: string;
+    restarts: boolean;
+    sends: RouteDiff;
+    receives: RoutesReceived;
+    more_from: Array<string>;
+}
+
+export interface OwnImpact {
+    prefix: string;
+    announced_now: boolean;
+    announced_after: boolean;
+    neighbors_now: Array<string>;
+    neighbors_after: Array<string>;
+}
+
+export interface RouteDiff {
+    now: number;
+    after: number;
+    uncertain: number;
+    new: PrefixList;
+    withdrawn: PrefixList;
+    changed: PrefixList;
+}
+
+export interface ImpactWarning {
+    kind: string;
+    neighbor?: string;
+    prefix?: string;
+    text: string;
+}
+
+export interface ChangedMeanwhile {
+    routes: number;
+    sessions: number;
+}
+
 export interface Segment {
     type: string;
     asns: Array<number>;
@@ -286,6 +336,18 @@ export interface UnknownAttr {
     code: number;
     flags: number;
     value: string;
+}
+
+export interface RoutesReceived {
+    now: number;
+    after: number;
+    uncertain: number;
+    may_send_more: boolean;
+}
+
+export interface PrefixList {
+    count: number;
+    examples: Array<string>;
 }
 
 export interface GrStatus {

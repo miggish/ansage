@@ -2,6 +2,8 @@
 //! Only-To-Customer). Pure functions over a route's attributes; the RIB uses
 //! them for every route, and `ansage test` for one route it explains.
 
+pub mod compare;
+
 use std::{net::IpAddr, sync::Arc};
 
 use ansage_bgp::wire::{AsPath, PathAttr, Prefix, SegmentType, path_len};
@@ -183,7 +185,13 @@ fn large_communities(attrs: &[PathAttr]) -> &[ansage_bgp::wire::LargeCommunity] 
 }
 
 fn matches(rule: &Rule, route: &RouteView) -> bool {
-    let (own, role, addr) = match route.source {
+    source_matches(rule, route.source)
+        && prefix_matches(rule, &route.prefix)
+        && attributes_match(rule, route)
+}
+
+fn source_matches(rule: &Rule, source: Source) -> bool {
+    let (own, role, addr) = match source {
         Source::Own => (true, None, None),
         Source::Learned { addr, role, .. } => (false, role, Some(addr)),
     };
@@ -195,12 +203,14 @@ fn matches(rule: &Rule, route: &RouteView) -> bool {
     if !rule.from_role.is_empty() && !role.is_some_and(|r| rule.from_role.contains(&r)) {
         return false;
     }
-    if !rule.from_neighbor.is_empty() && !addr.is_some_and(|a| rule.from_neighbor.contains(&a)) {
-        return false;
-    }
-    if !rule.prefixes.is_empty() && !rule.prefixes.iter().any(|r| r.contains(&route.prefix)) {
-        return false;
-    }
+    rule.from_neighbor.is_empty() || addr.is_some_and(|a| rule.from_neighbor.contains(&a))
+}
+
+pub fn prefix_matches(rule: &Rule, prefix: &Prefix) -> bool {
+    rule.prefixes.is_empty() || rule.prefixes.iter().any(|r| r.contains(prefix))
+}
+
+fn attributes_match(rule: &Rule, route: &RouteView) -> bool {
     if !rule.origin_as.is_empty() && !origin_as(route).is_some_and(|a| rule.origin_as.contains(&a))
     {
         return false;

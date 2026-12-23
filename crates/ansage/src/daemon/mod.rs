@@ -19,6 +19,7 @@
 //! With `[kernel]`, the FIB thread installs routes; a stop removes them, a
 //! restart (`ansage upgrade`) leaves them for the next start.
 
+mod change_id;
 mod peer;
 mod plan;
 mod recovery;
@@ -195,6 +196,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         rib: daemon.rib.downgrade(),
         log: daemon.log.clone(),
         queries: Default::default(),
+        previews: tokio::sync::Semaphore::new(1),
         disk: disk.clone(),
         fib: daemon.fib.as_ref().map(FibHandle::sender),
         reload: Some(reload_tx),
@@ -237,7 +239,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
             }
             _ = hangup.recv() => {
                 info!("SIGHUP: reloading the config");
-                if let Err(err) = reloads.handle(&mut daemon, control::ReloadAction::Apply).await {
+                if let Err(err) = reloads.handle(&mut daemon, control::ReloadAction::Apply { expect: None }).await {
                     error!(%err, "SIGHUP reload failed");
                 }
             }
