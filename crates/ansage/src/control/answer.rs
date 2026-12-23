@@ -131,7 +131,10 @@ pub(super) async fn answer_user(
         }
         Request::Config => {
             let config = reload(ctx, ReloadAction::Config).await?;
-            Ok(serde_json::json!({"path": ctx.config_path, "config": config}))
+            // The client can be in another directory.
+            let path = ctx.config_path.as_ref();
+            let path = path.and_then(|path| std::path::absolute(path).ok());
+            Ok(serde_json::json!({"path": path, "config": config}))
         }
         Request::ReloadPreview => reload(ctx, ReloadAction::Preview).await,
         Request::ReloadImpact => super::impact::impact(ctx).await,

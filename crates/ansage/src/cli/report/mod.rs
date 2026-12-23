@@ -345,7 +345,8 @@ struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     user: Option<Removed>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<Reason>,
+    /// Kept only if [`Event::is_session`].
+    reason: Option<Checked<DownText>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gap: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -354,8 +355,12 @@ struct Event {
     started: Option<u64>,
 }
 
-/// Why a session went down, or the operator's words, which never pass.
-type Reason = Checked<DownText>;
+impl Event {
+    /// Its reason comes from ansage. All others are the operator's words.
+    fn is_session(&self) -> bool {
+        self.kind == Some(Kind::Neighbor) && self.state.is_some() && self.action.is_none()
+    }
+}
 
 /// Why a section is missing: `shared` goes into the report, `full` only to
 /// the terminal.
@@ -385,18 +390,28 @@ impl From<ClientError> for Unavailable {
     }
 }
 
-impl From<ConfigError> for Unavailable {
-    fn from(err: ConfigError) -> Self {
-        let shared = match &err {
-            ConfigError::Read { source, .. } => format!("cannot be read: {}", system_error(source)),
-            ConfigError::Parse { .. } => "not valid TOML, or an unknown setting".into(),
-            ConfigError::Invalid(_) => "not a valid configuration".into(),
-        };
-        Self {
-            shared,
-            full: err.to_string(),
-        }
-    }
+/// The whole message can quote a line of the file, with a password. Output of
+/// a report gets shared too, so not even the terminal has it.
+fn config_error(path: &Path, err: &ConfigError) -> Unavailable {
+    let shared = match err {
+        ConfigError::Read { source, .. } => format!("cannot be read: {}", system_error(source)),
+        ConfigError::Parse { source, .. } => match error_line(&source.to_string()) {
+            Some(line) => format!("not valid TOML, or an unknown setting, in line {line}"),
+            None => "not valid TOML, or an unknown setting".into(),
+        },
+        ConfigError::Invalid(_) => "not a valid configuration".into(),
+    };
+    let full = format!(
+        "{shared}. For the whole message, which can quote the file: ansage check -c {}",
+        path.display()
+    );
+    Unavailable { shared, full }
+}
+
+/// From `TOML parse error at line 2, column 12`.
+fn error_line(text: &str) -> Option<u32> {
+    let rest = text.strip_prefix("TOML parse error at line ")?;
+    rest.split(',').next()?.parse().ok()
 }
 
 /// Without words somebody added to it, such as a path.
@@ -411,9 +426,13 @@ type Section<T> = Result<T, Unavailable>;
 type Answer = Result<Value, ClientError>;
 
 fn read<T: DeserializeOwned>(answer: Answer) -> Section<T> {
-    serde_json::from_value(answer?).map_err(|err| Unavailable {
-        shared: "unexpected reply".into(),
-        full: format!("unexpected reply: {err}"),
+    serde_json::from_value(answer?).map_err(|_| {
+        // The error can quote a value.
+        let text = || "unexpected reply".to_string();
+        Unavailable {
+            shared: text(),
+            full: text(),
+        }
     })
 }
 
@@ -456,12 +475,26 @@ fn collect(
         config: SharedConfig,
     }
     let running: Section<Running> = read(running);
-    let path = config.map(Path::to_owned).or_else(|| {
-        // Relative to a directory only the daemon knows.
-        let path = running.as_ref().ok()?.path.clone();
-        path.filter(|p| p.is_absolute())
-    });
-    let on_disk = Config::load(path.as_deref().unwrap_or(Path::new(PACKAGED_CONFIG)));
+    // Another file than the daemon's would mislead, so the packaged path is
+    // only a guess for when there is no daemon to ask.
+    let path = match (config, &running, &summary) {
+        (Some(path), ..) => Some(path.to_owned()),
+        (None, Ok(running), _) => running.path.clone(),
+        (None, Err(_), Err(ClientError::Connect { .. })) => Some(PACKAGED_CONFIG.into()),
+        (None, Err(_), _) => None,
+    };
+    let on_disk: Section<SharedConfig> = match &path {
+        Some(path) => Config::load(path)
+            .map(|config| (&config).into())
+            .map_err(|err| config_error(path, &err)),
+        None => {
+            let text = || "the running ansage does not say which file it uses".to_string();
+            Err(Unavailable {
+                shared: text(),
+                full: format!("{}; name it with --config", text()),
+            })
+        }
+    };
     let kernel = match kernel {
         Err(ClientError::Ansage(text)) if text == NO_KERNEL => {
             Ok(KernelRoutes::Off { enabled: false })
@@ -473,10 +506,7 @@ fn collect(
     let mut sections = Sections {
         system: Some(system()),
         running_config: missing.keep("running_config", running.map(|r| r.config)),
-        config_on_disk: missing.keep(
-            "config_on_disk",
-            on_disk.map(|c| (&c).into()).map_err(Into::into),
-        ),
+        config_on_disk: missing.keep("config_on_disk", on_disk),
         summary: missing.keep("summary", read(summary)),
         doctor: missing.keep("doctor", read(doctor)),
         neighbors: missing.keep("neighbors", read(neighbors)),
@@ -490,6 +520,12 @@ fn collect(
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
         };
         status.errors.retain(|name, _| errno(name));
+    }
+    for event in sections.events.iter_mut().flat_map(|e| &mut e.events) {
+        // Also an operator can write "stopped".
+        if !event.is_session() && event.reason.is_some() {
+            event.reason = Some(Checked::removed());
+        }
     }
     let report = Report {
         schema_version: SCHEMA_VERSION,

@@ -22,6 +22,12 @@ impl<T: FromStr + Display> Checked<T> {
     }
 }
 
+impl<T> Checked<T> {
+    pub fn removed() -> Self {
+        Self(REMOVED.into(), PhantomData)
+    }
+}
+
 impl<T> Serialize for Checked<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.0)

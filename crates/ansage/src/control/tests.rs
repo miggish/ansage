@@ -1061,6 +1061,12 @@ async fn reports_have_no_secrets() {
         reason: reason(),
     })
     .await;
+    // Reads like a reason of ansage, and is the operator's all the same.
+    ask(Request::Announce {
+        prefixes: prefixes(),
+        reason: Some("administrative".into()),
+    })
+    .await;
 
     let config = crate::config::Config::from_source(
         Path::new("ansage.toml"),
@@ -1133,6 +1139,7 @@ async fn reports_have_no_secrets() {
             "<removed>",
             "<removed>",
             "<removed>",
+            "<removed>",
         ]
     );
     assert_eq!(sections["summary"]["asn"], 64500);
@@ -1140,4 +1147,24 @@ async fn reports_have_no_secrets() {
     let missing = report["unavailable"].as_object().unwrap();
     let missing: Vec<_> = missing.keys().collect();
     assert_eq!(missing, ["config_on_disk", "kernel_routes", "reload"]);
+}
+
+/// A client in another directory has to find the same file.
+#[tokio::test]
+async fn the_config_path_is_absolute() {
+    let (mut ctx, _rib, _reporters) = context();
+    let (tx, mut rx) = mpsc::channel::<ReloadRequest>(1);
+    {
+        let ctx = Arc::get_mut(&mut ctx).unwrap();
+        ctx.config_path = Some("ansage.toml".into());
+        ctx.reload = Some(tx);
+    }
+    tokio::spawn(async move {
+        let request = rx.recv().await.unwrap();
+        assert!(matches!(request.action, ReloadAction::Config));
+        let _ = request.reply.send(Ok(Value::Null));
+    });
+    let reply = answer::answer(&ctx, super::proto::Request::Config).await;
+    let expected = std::env::current_dir().unwrap().join("ansage.toml");
+    assert_eq!(reply.unwrap()["path"], expected.to_str().unwrap());
 }

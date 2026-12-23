@@ -88,8 +88,13 @@ fn errors_do_not_quote_the_config_or_the_daemon() {
         let report = serde_json::to_value(report).unwrap();
         assert!(!report.to_string().contains("SECRET"), "{name}: {report:#}");
         assert_eq!(report["unavailable"].as_object().unwrap().len(), 8);
-        // The operator sees the whole message.
-        assert!(full.iter().all(|(_, err)| !err.is_empty()));
+        // The terminal gets what the daemon says, but no line of the config.
+        let (_, disk) = full.iter().find(|m| m.0 == "config_on_disk").unwrap();
+        assert!(!disk.contains("SECRET"), "{disk}");
+        assert!(disk.contains("ansage check -c "), "{disk}");
+        if name == "parse.toml" {
+            assert!(disk.contains("in line 2"), "{disk}");
+        }
     }
 }
 
@@ -135,4 +140,41 @@ fn files_are_private_and_never_replaced() {
     assert_eq!(mode & 0o777, 0o600);
     assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(text, "first");
+}
+
+/// The file of another ansage would mislead.
+#[test]
+fn the_config_file_is_the_one_of_the_daemon() {
+    let path = config_file("daemon.toml", "asn = 64999\nrouter_id = '192.0.2.1'");
+    let config = SharedConfig::from(&Config::load(&path).unwrap());
+    let running = serde_json::json!({"path": path, "config": config});
+    let now = Timestamp(0);
+    let (report, _) = collect(None, now, |request| match request {
+        Request::Config => Ok(running.clone()),
+        _ => Err(ClientError::NoReply),
+    });
+    std::fs::remove_file(&path).unwrap();
+    let report = serde_json::to_value(report).unwrap();
+    assert_eq!(report["sections"]["config_on_disk"]["asn"], 64999);
+
+    // An older daemon runs, but does not know the request.
+    let (report, _) = collect(None, now, |_| {
+        Err(ClientError::Ansage("bad request".into()))
+    });
+    assert_eq!(
+        report.unavailable["config_on_disk"],
+        "the running ansage does not say which file it uses"
+    );
+}
+
+#[test]
+fn values_of_a_bad_reply_are_not_quoted() {
+    let (_, full) = collect(Some(Path::new("/nonexistent")), Timestamp(0), |_| {
+        Ok(serde_json::json!("SECRET"))
+    });
+    assert_eq!(full.len(), 8);
+    assert!(
+        full.iter().all(|(_, err)| !err.contains("SECRET")),
+        "{full:?}"
+    );
 }
