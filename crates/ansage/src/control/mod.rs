@@ -59,6 +59,8 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// A reload stops changed neighbors (each within a few seconds).
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(20);
 /// Routes per family in a `rib` reply without `limit`, and the maximum.
+/// The error of requests about kernel routes without `[kernel]`.
+pub const NO_KERNEL: &str = "no [kernel] in the config: ansage installs no routes";
 const DEFAULT_LIMIT: usize = 1000;
 const MAX_LIMIT: usize = 100_000;
 
@@ -88,6 +90,8 @@ pub struct Context {
 
 pub enum ReloadAction {
     Status(Option<Box<crate::config::Config>>),
+    /// The running config, as [`crate::config::SharedConfig`].
+    Config,
     Preview,
     /// Like `Preview`, and what computing the impact needs, to the sender.
     Impact(oneshot::Sender<PlannedReload>),

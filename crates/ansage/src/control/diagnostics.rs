@@ -32,6 +32,11 @@ pub struct DoctorHint {
     pub neighbor: Option<SocketAddr>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub prefixes: Vec<String>,
+    /// How many routes were rejected, and why the last one was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rejected: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
     pub text: String,
     /// What to run next.
     pub command: String,
@@ -116,6 +121,8 @@ fn own_hints(rib: &RibSummary) -> Vec<DoctorHint> {
         id,
         neighbor: None,
         prefixes: prefixes.iter().map(ToString::to_string).collect(),
+        rejected: None,
+        reason: None,
         text,
         command,
     };
@@ -223,10 +230,19 @@ fn neighbor_hint(address: SocketAddr, hint: &Hint) -> DoctorHint {
             show,
         ),
     };
+    let (rejected, reason) = match hint {
+        Hint::NoneAccepted {
+            rejected,
+            last_reason,
+        } => (Some(*rejected), Some(*last_reason)),
+        _ => (None, None),
+    };
     DoctorHint {
         id,
         neighbor: Some(address),
         prefixes: Vec::new(),
+        rejected,
+        reason,
         text,
         command,
     }

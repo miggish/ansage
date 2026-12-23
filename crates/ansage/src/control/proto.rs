@@ -21,6 +21,7 @@
 //! {"cmd":"reload_impact"}                the plan and what it changes, with an ID
 //! {"cmd":"reload_expected","id":"ID"}    reload only what that preview showed
 //! {"cmd":"reload_status"}                confirmation timer, outcome and disk comparison
+//! {"cmd":"config"}                       the running config without secrets
 //! {"cmd":"doctor"}                       session, RIB and kernel status
 //! {"cmd":"watch","neighbor":"10.0.0.1"}  the summary, then one line per event
 //! {"cmd":"history","prefix":"192.0.2.0/24","since":"10m"}    past events
@@ -185,6 +186,9 @@ pub enum Request {
     },
     Confirm,
     Rollback,
+    /// The running config without secrets and free text, and the path of the
+    /// file.
+    Config,
     Doctor,
     /// Events as they happen. The only command with more than one reply line:
     /// the summary first, then `{"ok": EVENT}` for each until the client

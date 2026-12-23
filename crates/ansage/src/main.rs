@@ -99,6 +99,7 @@ fn main() -> ExitCode {
             let path = args.config.unwrap_or_else(|| DEFAULT_CONFIG.into());
             cli::test::offline(&path, args.json, &test)
         }
+        Some(Command::Report) => cli::report::run(args.socket, args.config.as_deref(), args.json),
         Some(command) => {
             let socket = match socket_path(args.socket, args.config.as_deref()) {
                 Ok(socket) => socket,

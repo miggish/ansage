@@ -1022,3 +1022,122 @@ async fn a_shutdown_waits_for_replies_but_not_for_idle_clients() {
     assert!(start.elapsed() < LAST_REPLIES, "waited for idle clients");
     assert!(!path.exists());
 }
+
+/// Secrets in everything a neighbor, an operator or the config can put into
+/// a reply. The replies are the real ones, the report has none of them.
+#[tokio::test]
+async fn reports_have_no_secrets() {
+    use super::proto::{HistoryRequest, Request};
+    use ansage_bgp::{session::DownReason, wire::Notification};
+    const SECRET: &str = "SECRET";
+    let hex: String = SECRET.bytes().map(|b| format!("{b:02x}")).collect();
+
+    let (mut ctx, _rib, mut reporters) = context();
+    {
+        let ctx = Arc::get_mut(&mut ctx).unwrap();
+        ctx.config_path = Some("/home/SECRET/ansage.toml".into());
+        let mut peers = ctx.peers.write().unwrap();
+        peers[0].neighbor.description = Some(SECRET.into());
+    }
+    reporters[0].error("connect: SECRET");
+    reporters[0].error("connect: Connection refused (os error 111)");
+    let shutdown = Notification::admin_shutdown(SECRET);
+    reporters[1].down(&DownReason::Received(shutdown));
+    reporters[1].error("SECRET");
+
+    let ask = async |request: Request| {
+        let reply = answer::answer_user(&ctx, Some(4_242_424), request).await;
+        reply.unwrap()
+    };
+    let reason = || Some(SECRET.to_string());
+    let prefixes = || vec!["192.0.2.0/24".to_string()];
+    ask(Request::DrainPrefixes {
+        prefixes: prefixes(),
+        reason: reason(),
+    })
+    .await;
+    ask(Request::Withdraw {
+        prefixes: prefixes(),
+        reason: reason(),
+    })
+    .await;
+
+    let config = crate::config::Config::from_source(
+        Path::new("ansage.toml"),
+        "asn = 64500 # SECRET
+        router_id = '192.0.2.1'
+        control_socket = '/home/SECRET/ansage.sock'
+        [[neighbor]]
+        address = '10.0.0.1'
+        asn = 64501
+        password = 'SECRET'
+        description = 'SECRET'"
+            .into(),
+    )
+    .unwrap();
+    let config = serde_json::to_value(crate::config::SharedConfig::from(&config)).unwrap();
+    // Already without them when it leaves the daemon.
+    assert!(!config.to_string().contains(SECRET), "{config:#}");
+    let running = serde_json::json!({"path": ctx.config_path, "config": config});
+
+    let history = Request::History(HistoryRequest::default());
+    let replies = [
+        ("summary", ask(Request::Summary).await),
+        ("doctor", ask(Request::Doctor).await),
+        ("peers", ask(Request::Peers { peer: None }).await),
+        ("history", ask(history).await),
+    ];
+    for (name, reply) in &replies {
+        let has_secret = reply.to_string().contains(SECRET);
+        assert_eq!(has_secret, *name != "doctor", "{name}: {reply:#}");
+    }
+    let report = crate::cli::report::tests::report(Path::new("/nonexistent"), |request| {
+        let name = match request {
+            Request::Config => return Ok(running.clone()),
+            Request::Summary => "summary",
+            Request::Doctor => "doctor",
+            Request::Peers { .. } => "peers",
+            Request::History(_) => "history",
+            _ => return Err(crate::cli::ClientError::Ansage(SECRET.into())),
+        };
+        Ok(replies.iter().find(|r| r.0 == name).unwrap().1.clone())
+    });
+    let text = report.to_string();
+    for secret in [SECRET, &hex, "4242424"] {
+        assert!(!text.contains(secret), "{secret}: {report:#}");
+    }
+
+    // What is needed to help is still there.
+    let sections = &report["sections"];
+    let neighbors = &sections["neighbors"];
+    assert_eq!(neighbors[0]["neighbor"]["address"], "10.0.0.1:179");
+    assert_eq!(neighbors[0]["neighbor"]["description"], "<removed>");
+    let error = &neighbors[0]["status"]["last_error"]["message"];
+    assert_eq!(error, "connect: Connection refused (os error 111)");
+    let down = &neighbors[1]["status"]["last_down"];
+    assert_eq!(down["reason"], "notification received");
+    assert_eq!(down["notification"]["subcode"], 2);
+    assert_eq!(down["notification"]["shutdown_text"], "<removed>");
+    let reasons: Vec<&str> = sections["events"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["reason"].as_str())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "connect: <removed>",
+            "connect: Connection refused (os error 111)",
+            "notification received: cease (6/2) <removed>",
+            "<removed>",
+            "<removed>",
+            "<removed>",
+        ]
+    );
+    assert_eq!(sections["summary"]["asn"], 64500);
+    assert_eq!(sections["doctor"]["issues"][0], "10.0.0.1:179 is Idle");
+    let missing = report["unavailable"].as_object().unwrap();
+    let missing: Vec<_> = missing.keys().collect();
+    assert_eq!(missing, ["config_on_disk", "kernel_routes", "reload"]);
+}

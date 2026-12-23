@@ -318,6 +318,41 @@ The report includes `healthy`, `issues`, `hints`, `peers`, `disabled`, `rib` and
 the report lists issues and 1 means the request failed. The check cannot
 confirm remote reachability or detect external edits to the kernel table.
 
+### `ansage report [--json]`
+
+Writes a diagnostic report to a new file in the current directory, readable only by you, for
+example `ansage-report-20261223-181500.json`. ansage does not send it anywhere. With `--json` it
+goes to stdout instead of a file.
+
+```txt
+$ ansage report
+Report written to ansage-report-20261223-181500.json
+Collected: 9/9 sections
+```
+
+| Section | Content |
+| --- | --- |
+| `system` | Operating system, kernel version and architecture |
+| `running_config` | The config the daemon runs with |
+| `config_on_disk` | The config file as it is now: `--config`, else the file the daemon was started with, else `/etc/ansage/ansage.toml` |
+| `summary` | Route counts, own prefixes, leases and drains |
+| `doctor` | The checks and hints of `ansage doctor` |
+| `neighbors` | Session state, last errors, counters and route counts |
+| `kernel_routes` | The status of `[kernel]` and its next hops |
+| `reload` | The outcome of the last reload |
+| `events` | The newest 200 events about sessions and own prefixes |
+
+A section that cannot be collected is null, and `unavailable` says why. The others are still
+there, so the command also works when ansage is not running. The exit status is 0 if the report
+was written. It has the versions of the command and of the daemon, and a `schema_version`.
+
+**Left out:** passwords, paths, comments, descriptions, the reasons and users of commands, and
+texts from neighbors. A value that was set shows as `<removed>`. The log is not included, because
+free text cannot be redacted reliably.
+
+**Included:** addresses, AS numbers, prefixes, communities, filter names and interface names.
+Review the report before you share it.
+
 ### `ansage reload [--dry-run | --confirm-within SECONDS] [--expect ID] [--json]`
 
 With `--dry-run`, validate and display the plan without applying it.

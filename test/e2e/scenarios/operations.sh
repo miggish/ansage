@@ -839,3 +839,37 @@ scn_O19() {
     metric_is 'ansage_drained_prefixes 0'
     [ "$(ansage_show srv-c peers | jq 'map(.counters.established) | add')" = "$est" ] || fail "a session flapped"
 }
+
+scenario O20 default - "report: all sections with [kernel], no passwords and free text, also without a daemon"
+scn_O20() {
+    allow_flap srv-c
+    trap 'frr_conf r1 "router bgp 64510" "no neighbor 10.201.0.10 shutdown" >/dev/null || true; srv_c_use ansage.toml' EXIT
+    # r2 signs nothing, so with a key there is no session with it.
+    srv_c_conf o20 r1_desc='SECRET-description' r2_extra='password = "SECRET-key"' extra='# SECRET-comment
+[kernel]
+table = 200'
+    srv_c_use gen-o20.toml
+    wait_until 15 frr_established r1 10.201.0.10 || fail "no session with r1"
+    on srv-c ansage withdraw 198.51.100.0/24 --reason SECRET-reason >/dev/null
+    frr_conf r1 'router bgp 64510' 'neighbor 10.201.0.10 shutdown message SECRET-text' >/dev/null
+    wait_until 10 eval 'on srv-c ansage history --json | grep -q SECRET-text' || fail "no shutdown text from r1"
+
+    local out
+    out=$(on srv-c ansage --json report 2>/dev/null) || fail "report failed"
+    ! grep -qi 'secret' <<<"$out" || fail "in the report: $(grep -i secret <<<"$out")"
+    jq -e '.unavailable == {} and (.sections | length == 9 and all(. != null))' <<<"$out" >/dev/null ||
+        fail "sections missing: $(jq -c .unavailable <<<"$out")"
+    jq -e '.sections.kernel_routes.table == 200 and .cli_version == .daemon_version' <<<"$out" >/dev/null ||
+        fail "kernel or versions: $(jq -c '.sections.kernel_routes' <<<"$out")"
+    jq -e '.sections | [.running_config, .config_on_disk] | all(
+        .neighbor[0].description == "<removed>" and .neighbor[1].password == "<removed>")' <<<"$out" >/dev/null ||
+        fail "the configs do not say what was removed"
+    jq -e '.sections.neighbors[0].status.last_down.notification | .code == 6 and .subcode == 2 and
+        .shutdown_text == "<removed>"' <<<"$out" >/dev/null || fail "last_down: $(jq -c '.sections.neighbors[0].status' <<<"$out")"
+
+    # Another socket: like a daemon that is not running.
+    out=$(on srv-c ansage --json --socket /nonexistent report 2>/dev/null) || fail "report failed without a daemon"
+    jq -e '.unavailable | del(.config_on_disk) | keys ==
+        ["doctor", "events", "kernel_routes", "neighbors", "reload", "running_config", "summary"]' <<<"$out" >/dev/null || fail "unavailable: $(jq -c .unavailable <<<"$out")"
+    jq -e '.sections.system.kernel != null and .daemon_version == null' <<<"$out" >/dev/null || fail "no system section"
+}

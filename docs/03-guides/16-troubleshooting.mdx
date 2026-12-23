@@ -21,6 +21,13 @@ More detail in the log: `RUST_LOG=ansage=debug` in the unit's environment
 (`systemctl edit ansage`, then `[Service]` `Environment=RUST_LOG=ansage=debug`).
 `--log-format json` writes one JSON object per line for a log pipeline.
 
+## Ask for help
+
+`ansage report` collects versions, config, neighbors and recent events in one file, without
+passwords and free text. It also works when ansage is not running. Review the file before you
+share it: it has your addresses, AS numbers and prefixes. See
+[what is in it](/docs/reference/cli#ansage-report---json).
+
 ## The session does not come up
 
 `ansage show peer` shows why in `Last error` (our side) or `Last down` (a NOTIFICATION):

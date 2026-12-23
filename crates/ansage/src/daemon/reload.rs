@@ -4,7 +4,7 @@
 use std::{net::SocketAddr, time::Duration};
 
 use crate::{
-    config::{Config, Kernel, Neighbor},
+    config::{Config, Kernel, Neighbor, SharedConfig},
     control::{PlannedReload, ReloadAction},
 };
 use ansage_bgp::wire::{Notification, Prefix, cease_subcode, error_code};
@@ -397,12 +397,13 @@ impl Reloads {
             .is_some_and(|p| Instant::now() >= p.deadline)
         {
             self.expire(daemon).await;
-            if !matches!(action, ReloadAction::Status(_)) {
+            if !matches!(action, ReloadAction::Status(_) | ReloadAction::Config) {
                 return Err("confirmation deadline elapsed; check ansage reload --status".into());
             }
         }
         match action {
             ReloadAction::Status(disk) => Ok(self.status(daemon, disk.as_deref())),
+            ReloadAction::Config => Ok(json!(SharedConfig::from(&daemon.config))),
             ReloadAction::Preview => Ok(json!(daemon.prepare_reload()?.1)),
             ReloadAction::Impact(sender) => {
                 let (new, plan) = daemon.prepare_reload()?;

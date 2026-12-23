@@ -1,3 +1,7 @@
+mod shared;
+
+pub use shared::{REMOVED, Removed, SharedConfig};
+
 use std::{
     collections::{BTreeMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},

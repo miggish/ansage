@@ -129,6 +129,10 @@ pub(super) async fn answer_user(
             .map_err(|_| "config reader stopped")?;
             reload(ctx, ReloadAction::Status(disk)).await
         }
+        Request::Config => {
+            let config = reload(ctx, ReloadAction::Config).await?;
+            Ok(serde_json::json!({"path": ctx.config_path, "config": config}))
+        }
         Request::ReloadPreview => reload(ctx, ReloadAction::Preview).await,
         Request::ReloadImpact => super::impact::impact(ctx).await,
         Request::ReloadExpected { id, seconds } => {
@@ -585,10 +589,7 @@ pub(crate) async fn ask_fib<T>(
     ctx: &Context,
     query: impl FnOnce(oneshot::Sender<T>) -> FibQuery,
 ) -> Result<T, String> {
-    let fib = ctx
-        .fib
-        .as_ref()
-        .ok_or("no [kernel] in the config: ansage installs no routes")?;
+    let fib = ctx.fib.as_ref().ok_or(super::NO_KERNEL)?;
     let gone = || "the FIB is not running".to_string();
     let (tx, rx) = oneshot::channel();
     fib.send(FibMsg::Query(query(tx))).map_err(|_| gone())?;
