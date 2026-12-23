@@ -85,12 +85,19 @@ fn date(text: &str) -> Option<Timestamp> {
         [h, m, s] => (h, m, s),
         _ => return None,
     };
-    if !(1970..=9999).contains(&year) || hour > 23 || minute > 59 || second > 59 {
+    // Before calculating with them: they can be any number.
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
         return None;
     }
     let days = days(year, month, day);
     // The way back finds days that do not exist, like February 30.
-    if !(1..=12).contains(&month) || civil(days) != (year, month, day) {
+    if civil(days) != (year, month, day) {
         return None;
     }
     Some(Timestamp(

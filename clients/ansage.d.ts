@@ -69,6 +69,7 @@ export interface HistoryReply {
     started: number;
     now: number;
     more: boolean;
+    deleted_before: number | null;
     events: Array<(EventJson | GapJson | StartJson)>;
 }
 
@@ -102,7 +103,6 @@ export interface GapJson {
 
 export interface StartJson {
     started: number;
-    continued?: boolean;
 }
 
 export interface Stats {

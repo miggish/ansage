@@ -188,7 +188,7 @@ impl<K: Kernel> Fib<K> {
         reason: Option<Box<str>>,
     ) {
         let next_hop = hop.and_then(|id| self.hops.get(&id)).map(|h| h.gw.addr);
-        let data = Data::Kernel {
+        let data = || Data::Kernel {
             state,
             next_hop,
             reason,

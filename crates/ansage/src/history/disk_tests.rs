@@ -69,7 +69,8 @@ impl Run {
 
     fn lost(&self, prefix: &str) {
         let prefix = prefix.parse().unwrap();
-        self.log.record_route(prefix, Some(1), Data::Lost("test"));
+        self.log
+            .record_route(prefix, Some(1), || Data::Lost("test"));
     }
 
     fn query(&self) -> Query {
@@ -87,6 +88,11 @@ impl Run {
         let items = past.items.iter();
         let items = items.map(|i| serde_json::to_value(i).unwrap()).collect();
         (items, past.more)
+    }
+
+    fn deleted_before(&self, query: &Query) -> Option<Timestamp> {
+        let past = past(&self.log, Some(&self.disk), query).unwrap();
+        past.deleted_before
     }
 
     /// Every item in short.
@@ -323,6 +329,7 @@ fn the_oldest_files_go_first() {
     let run = Run::new(&dir, small, 2000, "10.0.0.1:179");
     run.disk.flush();
     assert_eq!(run.all(), ["start 2000"]);
+    assert!(run.deleted_before(&run.query()).is_some());
     assert_eq!(dir.files().len(), 1);
 }
 
@@ -339,4 +346,53 @@ fn the_limit_counts_memory_and_files_together() {
     let seen: Vec<String> = items.iter().map(short).collect();
     assert_eq!(seen, ["withdraw 7", "withdraw 8", "withdraw 9"]);
     assert!(more);
+}
+
+#[test]
+fn deleted_files_are_not_silent() {
+    let dir = Dir::new("deleted");
+    let small = History {
+        events: 100,
+        max_size_mb: 1,
+        ..SAVE
+    };
+    let run = Run::new(&dir, small, 1000, "10.0.0.1:179");
+    let reason = "x".repeat(250);
+    let mut query = run.query();
+    run.withdraw("192.0.2.0/24", &reason);
+    assert_eq!(run.deleted_before(&query), None);
+    for _ in 0..60 {
+        for _ in 0..100 {
+            run.withdraw("192.0.2.0/24", &reason);
+        }
+        run.disk.flush();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let oldest = disk::files(&dir.0).unwrap()[0].created;
+    let (items, more) = run.ask(&query);
+    assert!(items[0]["seq"].as_u64() > Some(1) && !more, "{}", items[0]);
+    assert_eq!(run.deleted_before(&query), Some(Timestamp(oldest)));
+    // Not when nothing is missing from what was asked for.
+    query.filter.since = Some(Timestamp(oldest));
+    assert_eq!(run.deleted_before(&query), None);
+    query.filter.since = None;
+    query.limit = 10;
+    assert_eq!(run.deleted_before(&query), None);
+    assert!(run.ask(&query).1);
+}
+
+#[test]
+fn a_saved_gap_within_the_millisecond_of_since_is_shown() {
+    let dir = Dir::new("since");
+    let text = r#"{"started":1000,"first":true}
+{"gap":7,"routes":false,"before":5000}
+{"seq":8,"at":5000,"type":"withdraw","prefix":"192.0.2.0/24"}
+"#;
+    fs::write(dir.0.join("history-1000.jsonl"), text).unwrap();
+    let run = Run::new(&dir, SAVE, 9000, "10.0.0.1:179");
+    let mut query = run.query();
+    query.filter.since = Some(Timestamp(5000));
+    let (items, _) = run.ask(&query);
+    let seen: Vec<String> = items.iter().map(short).collect();
+    assert_eq!(seen, ["gap 7 false", "withdraw -", "start 9000"]);
 }

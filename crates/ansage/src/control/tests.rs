@@ -816,11 +816,10 @@ async fn changes_are_recorded_with_user_and_reason() {
 async fn history_over_the_socket_and_http() {
     let (ctx, _rib, mut reporters) = context();
     reporters[0].error("connect: refused");
-    ctx.log.record_route(
-        "2001:db8:5::/48".parse().unwrap(),
-        Some(2),
-        crate::history::Data::Lost("withdrawn by the neighbor"),
-    );
+    ctx.log
+        .record_route("2001:db8:5::/48".parse().unwrap(), Some(2), || {
+            crate::history::Data::Lost("withdrawn by the neighbor")
+        });
     let withdraw = br#"{"cmd":"withdraw","prefixes":["192.0.2.0/24"],"reason":"disk full"}"#;
     handle(&ctx, Some(1000), withdraw).await;
     let ask = async |request: &str| -> Value {

@@ -57,6 +57,12 @@ pub(super) fn history(v: &Value) -> String {
     if v["more"] == true {
         out.push_str("-- older events left out, see --limit --\n");
     }
+    if let Some(before) = v["deleted_before"].as_u64() {
+        let before = time::format(Timestamp(before));
+        out.push_str(&format!(
+            "-- saved events before {before} were deleted --\n"
+        ));
+    }
     let events = list(&v["events"]);
     for item in events {
         out.push_str(&event(item));

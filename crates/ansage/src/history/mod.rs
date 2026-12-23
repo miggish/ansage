@@ -25,19 +25,34 @@ pub use past::{Query, past};
 use std::{
     collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::Duration,
 };
 
 use ansage_bgp::wire::Prefix;
 
 use crate::{peer::status::Timestamp, rib::SourceId};
 
-/// Events one read looks at: bounds how long it holds the lock.
-const SCAN: usize = 10_000;
+/// Events a reader looks at before it lets go of the lock: routing waits this
+/// long, some 10 µs.
+const SCAN: usize = 2_000;
+/// How long a query then leaves the lock to the others.
+const PAUSE: Duration = Duration::from_micros(100);
 
 /// Shared by the tasks that record events and those that read them.
 #[derive(Debug, Clone)]
-pub struct Log(Arc<Mutex<State>>);
+pub struct Log(Arc<Shared>);
+
+#[derive(Debug)]
+struct Shared {
+    state: Mutex<State>,
+    /// Whether learned routes are recorded: known without the lock, so that
+    /// turned off they cost nothing.
+    routes: AtomicBool,
+}
 
 #[derive(Debug)]
 struct State {
@@ -218,22 +233,26 @@ pub struct Batch {
 impl Log {
     /// Keeps at most this many events, and this many of learned routes.
     pub fn new(events: u32, routes: u32) -> Self {
-        Self(Arc::new(Mutex::new(State {
-            next_seq: 1,
-            events: Ring::new(events),
-            routes: Ring::new(routes),
-            neighbors: HashMap::new(),
-        })))
+        Self(Arc::new(Shared {
+            state: Mutex::new(State {
+                next_seq: 1,
+                events: Ring::new(events),
+                routes: Ring::new(routes),
+                neighbors: HashMap::new(),
+            }),
+            routes: AtomicBool::new(routes > 0),
+        }))
     }
 
     pub fn set_limits(&self, events: u32, routes: u32) {
         let mut state = self.state();
         state.events.set_limit(events);
         state.routes.set_limit(routes);
+        self.0.routes.store(routes > 0, Relaxed);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().expect("never poisoned")
+        self.0.state.lock().expect("never poisoned")
     }
 
     /// Events of neighbor `id` are shown with this address.
@@ -257,7 +276,16 @@ impl Log {
     }
 
     /// Records something about a learned route.
-    pub fn record_route(&self, prefix: Prefix, neighbor: Option<SourceId>, data: Data) {
+    pub fn record_route(
+        &self,
+        prefix: Prefix,
+        neighbor: Option<SourceId>,
+        data: impl FnOnce() -> Data,
+    ) {
+        if !self.0.routes.load(Relaxed) {
+            return;
+        }
+        let data = data();
         let mut state = self.state();
         if state.routes.limit > 0 {
             let event = state.event(Some(prefix), neighbor, data);
@@ -321,64 +349,97 @@ impl Log {
     /// The newest `limit` events `filter` wants, oldest first, and whether
     /// there are older ones. Dropped events before `from` are no gap: the
     /// reader has them from elsewhere.
+    ///
+    /// Blocks: it looks at a part at a time, with pauses for the writers.
     pub fn newest(&self, filter: &Filter, limit: usize, from: Cursor) -> Batch {
-        let state = self.state();
+        let end = self.end();
+        let mut events = Backwards::new(end.events, from.events, filter.wants_events());
+        let mut routes = Backwards::new(end.routes, from.routes, filter.wants_routes());
         let mut items = Vec::new();
-        let ring = |ring: &'_ Ring, wanted: bool| if wanted { ring.end() } else { ring.dropped };
-        let (mut events, mut routes) = (
-            ring(&state.events, filter.wants_events()),
-            ring(&state.routes, filter.wants_routes()),
-        );
-        // Backwards through both, by sequence number.
-        let before = |ring: &'_ Ring, end: u64| end.checked_sub(1).filter(|p| *p >= ring.dropped);
         let mut more = false;
-        // Where the first event of a buffer comes, a gap may come before it.
-        let gap = |ring: &Ring, mut from: u64, routes: bool| {
-            let gap = ring.gap(&mut from, routes)?;
-            let too_early = gap.before.zip(filter.since).is_some_and(|(b, s)| b <= s);
-            (!too_early).then_some(Item::Gap(gap))
-        };
-        let (mut events_gap, mut routes_gap) = (
-            filter
-                .wants_events()
-                .then(|| gap(&state.events, from.events, false))
-                .flatten(),
-            filter
-                .wants_routes()
-                .then(|| gap(&state.routes, from.routes, true))
-                .flatten(),
-        );
-        loop {
-            let event = before(&state.events, events).and_then(|p| state.events.get(p));
-            let route = before(&state.routes, routes).and_then(|p| state.routes.get(p));
-            if event.is_none() {
-                items.extend(events_gap.take());
-            }
-            if route.is_none() {
-                items.extend(routes_gap.take());
-            }
-            let newest = match (event, route) {
-                (None, None) => break,
-                (Some(event), route) if route.is_none_or(|r| r.seq < event.seq) => {
-                    events -= 1;
-                    event
+        'parts: loop {
+            let state = self.state();
+            for _ in 0..SCAN {
+                // Where a buffer begins, a gap may come before it.
+                let gaps = [
+                    events.gap(&state.events, false),
+                    routes.gap(&state.routes, true),
+                ];
+                let shown = |gap: &Gap| {
+                    gap.before
+                        .zip(filter.since)
+                        .is_none_or(|(before, since)| before >= since)
+                };
+                items.extend(gaps.into_iter().flatten().filter(shown).map(Item::Gap));
+                let next = [events.peek(&state.events), routes.peek(&state.routes)];
+                let newest = match next {
+                    [None, None] => break 'parts,
+                    [Some(event), None] => events.step(event),
+                    [Some(event), Some(route)] if event.seq > route.seq => events.step(event),
+                    [_, Some(route)] => routes.step(route),
+                };
+                if filter.wants(newest) {
+                    if items.len() >= limit {
+                        more = true;
+                        break 'parts;
+                    }
+                    items.push(Item::Event(newest.clone()));
                 }
-                (_, Some(route)) => {
-                    routes -= 1;
-                    route
-                }
-                (Some(_), None) => unreachable!("covered by the first arm"),
-            };
-            if filter.wants(newest) {
-                if items.len() >= limit {
-                    more = true;
-                    break;
-                }
-                items.push(Item::Event(newest.clone()));
             }
+            drop(state);
+            std::thread::sleep(PAUSE);
         }
         items.reverse();
         Batch { items, more }
+    }
+}
+
+/// Reads a buffer from its end, while it may lose events at its start.
+struct Backwards {
+    /// Behind the next event.
+    end: u64,
+    from: u64,
+    /// Time of the last event it read.
+    at: Option<Timestamp>,
+    /// Reached the start, or the buffer is not wanted.
+    done: bool,
+}
+
+impl Backwards {
+    fn new(end: u64, from: u64, wanted: bool) -> Self {
+        Self {
+            end,
+            from,
+            at: None,
+            done: !wanted,
+        }
+    }
+
+    fn peek<'a>(&self, ring: &'a Ring) -> Option<&'a Event> {
+        if self.done {
+            return None;
+        }
+        ring.get(self.end.checked_sub(1)?)
+    }
+
+    fn step<'a>(&mut self, event: &'a Event) -> &'a Event {
+        self.end -= 1;
+        self.at = Some(event.at);
+        event
+    }
+
+    /// At the start of the buffer, once: what is missing there.
+    fn gap(&mut self, ring: &Ring, routes: bool) -> Option<Gap> {
+        if self.done || self.end > ring.dropped {
+            return None;
+        }
+        self.done = true;
+        let missing = self.end.saturating_sub(self.from);
+        (missing > 0).then_some(Gap {
+            missing,
+            routes,
+            before: self.at.or_else(|| Some(ring.events.front()?.at)),
+        })
     }
 }
 

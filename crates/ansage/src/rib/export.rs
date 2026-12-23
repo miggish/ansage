@@ -198,10 +198,12 @@ impl Rib {
         // says the same.
         let only_own = matches!((from, to), (None, Some(LOCAL)) | (Some(LOCAL), None));
         if from != to && !only_own {
-            let attrs = change.after.and_then(|r| self.pool.event_attrs(r.attrs));
-            let data = Data::Best { from, to, attrs };
+            let data = || {
+                let attrs = change.after.and_then(|r| self.pool.event_attrs(r.attrs));
+                Data::Best { from, to, attrs }
+            };
             if involves_local {
-                self.log.record(Some(prefix), None, data);
+                self.log.record(Some(prefix), None, data());
             } else {
                 self.log.record_route(prefix, None, data);
             }
@@ -401,15 +403,14 @@ impl Rib {
                         groups.entry(id).or_default().push(prefix);
                         state.out.advertised.insert(prefix, id);
                         if wanted != current {
-                            let attrs = self.pool.event_attrs(id);
-                            let data = Data::Sent {
+                            let data = || Data::Sent {
                                 reason,
                                 rule,
-                                attrs,
+                                attrs: self.pool.event_attrs(id),
                             };
                             if own {
                                 state.out.own.insert(prefix);
-                                self.log.record(Some(prefix), Some(peer), data);
+                                self.log.record(Some(prefix), Some(peer), data());
                             } else {
                                 state.out.own.remove(&prefix);
                                 self.log.record_route(prefix, Some(peer), data);
@@ -419,9 +420,9 @@ impl Rib {
                     None => {
                         batch.withdraw.push(prefix);
                         state.out.advertised.remove(&prefix);
-                        let data = Data::Unsent { reason, rule };
+                        let data = || Data::Unsent { reason, rule };
                         if state.out.own.remove(&prefix) {
-                            self.log.record(Some(prefix), Some(peer), data);
+                            self.log.record(Some(prefix), Some(peer), data());
                         } else {
                             self.log.record_route(prefix, Some(peer), data);
                         }

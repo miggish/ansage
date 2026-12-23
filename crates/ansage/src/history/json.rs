@@ -33,9 +33,6 @@ impl From<Gap> for GapJson {
 #[derive(Debug, Clone, Serialize)]
 pub struct StartJson {
     pub started: Timestamp,
-    /// Only in the files: not the start, but another file of the same run.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub continued: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

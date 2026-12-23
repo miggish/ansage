@@ -2,9 +2,12 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+use tokio::sync::Semaphore;
+
 use super::{
-    Context, DEFAULT_LIMIT, MAX_LIMIT,
+    Context, DEFAULT_LIMIT,
     answer::matches,
+    json,
     proto::{HistoryReply, HistoryRequest, WatchRequest},
 };
 use crate::{
@@ -13,12 +16,19 @@ use crate::{
     rib::SourceId,
 };
 
+/// Most events one reply has. An event takes some kB while a reply is built.
+const MAX_EVENTS: usize = 10_000;
+
+/// One query at a time, so that many clients can neither slow down routing
+/// nor use up the memory.
+static QUERY: Semaphore = Semaphore::const_new(1);
+
 /// `private`: see [`crate::history::EventJson::new`].
 pub(super) async fn history(
     ctx: &Context,
     request: &HistoryRequest,
     private: bool,
-) -> Result<HistoryReply, String> {
+) -> Result<serde_json::Value, String> {
     let now = Timestamp::now();
     let time = |text: &Option<String>| {
         text.as_deref()
@@ -39,19 +49,21 @@ pub(super) async fn history(
             until: time(&request.until)?,
         },
         addresses,
-        limit: request.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
+        limit: request.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_EVENTS),
         private,
         started: ctx.started,
     };
+    let _one_at_a_time = QUERY.acquire().await.map_err(|err| err.to_string())?;
     let (log, disk) = (ctx.log.clone(), ctx.disk.clone());
     let past = tokio::task::spawn_blocking(move || past(&log, disk.as_ref(), &query))
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| format!("reading the saved history: {err}"))?;
-    Ok(HistoryReply {
+    json(HistoryReply {
         started: ctx.started,
         now,
         more: past.more,
+        deleted_before: past.deleted_before,
         events: past.items,
     })
 }

@@ -125,7 +125,7 @@ pub enum Command {
         /// Up to this time.
         #[arg(long, value_name = "TIME")]
         until: Option<String>,
-        /// At most this many of the newest events [default: 1000].
+        /// At most this many of the newest events, up to 10000 [default: 1000].
         #[arg(long)]
         limit: Option<usize>,
     },

@@ -123,7 +123,7 @@ fn learned_routes_do_not_push_out_other_events() {
     let log = Log::new(5, 3);
     log.record(None, Some(1), up());
     for _ in 0..100 {
-        log.record_route(p("203.0.113.0/24"), Some(1), Data::Lost("test"));
+        log.record_route(p("203.0.113.0/24"), Some(1), || Data::Lost("test"));
     }
     log.record(None, Some(1), up());
     let all = log.newest(&Filter::default(), 100, Cursor::default());
@@ -162,7 +162,7 @@ fn newest_keeps_the_order_and_says_when_there_is_more() {
     let log = Log::new(10, 10);
     for i in 0..3 {
         log.record(Some(p("192.0.2.0/24")), None, Data::Lost("a"));
-        log.record_route(p("2001:db8::/32"), Some(i), Data::Lost("b"));
+        log.record_route(p("2001:db8::/32"), Some(i), || Data::Lost("b"));
     }
     let batch = log.newest(&Filter::default(), 4, Cursor::default());
     assert_eq!((seqs(&batch), batch.more), (vec![3, 4, 5, 6], true));
@@ -181,7 +181,7 @@ fn a_smaller_limit_drops_the_oldest() {
         seqs(&log.newest(&Filter::default(), 100, Cursor::default())),
         [9, 10]
     );
-    log.record_route(p("192.0.2.0/24"), None, Data::Lost("off"));
+    log.record_route(p("192.0.2.0/24"), None, || Data::Lost("off"));
     assert_eq!(
         seqs(&log.newest(&Filter::default(), 100, Cursor::default())),
         [9, 10]
@@ -230,6 +230,10 @@ fn times_are_durations_or_utc_dates() {
         "2023-01-01 1",
         "+2023-01-01",
         "99999999999999999999d",
+        "2023-18446744073709551615-01",
+        "2023-01-18446744073709551615",
+        "18446744073709551615-01-01",
+        "2023-01-01 18446744073709551615:00",
     ] {
         assert!(parse(bad).is_err(), "{bad}");
     }
@@ -257,4 +261,53 @@ fn events_keep_only_attributes_of_bounded_size() {
     assert_eq!(json.as_path.unwrap()[0].asns, [64501, 64501]);
     assert_eq!(json.local_pref, Some(200));
     assert_eq!(of(200), None);
+}
+
+#[test]
+fn a_gap_within_the_millisecond_of_since_is_shown() {
+    let log = Log::new(3, 0);
+    for _ in 0..5 {
+        log.record(None, Some(1), up());
+    }
+    let ask = |since: u64| {
+        let filter = Filter {
+            since: Some(Timestamp(since)),
+            ..Filter::default()
+        };
+        let items = log.newest(&filter, 100, Cursor::default()).items;
+        items.iter().any(|i| matches!(i, Item::Gap(_)))
+    };
+    let Item::Event(first) = &log.newest(&Filter::default(), 3, Cursor::default()).items[1] else {
+        panic!();
+    };
+    assert!(ask(first.at.0));
+    assert!(!ask(first.at.0 + 1));
+}
+
+#[test]
+fn a_query_during_a_table_load_accounts_for_every_event() {
+    let log = Log::new(10, 50_000);
+    let load = |n: u32| {
+        for _ in 0..n {
+            log.record_route(p("203.0.113.0/24"), Some(1), || Data::Lost("test"));
+        }
+    };
+    load(60_000);
+    std::thread::scope(|scope| {
+        scope.spawn(|| load(300_000));
+        for _ in 0..5 {
+            let end = log.end().routes;
+            let batch = log.newest(&Filter::default(), usize::MAX, Cursor::default());
+            let seqs = seqs(&batch);
+            assert!(seqs.is_sorted());
+            let missing = match batch.items.first() {
+                Some(Item::Gap(gap)) => gap.missing,
+                _ => 0,
+            };
+            // Counted together they are all events up to the start of the
+            // query, or a bit later.
+            let events = batch.items.iter().filter(|i| matches!(i, Item::Event(_)));
+            assert!(missing + events.count() as u64 >= end);
+        }
+    });
 }

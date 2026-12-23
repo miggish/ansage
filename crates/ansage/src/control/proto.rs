@@ -234,7 +234,7 @@ pub struct HistoryRequest {
     pub since: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
-    /// At most this many of the newest events (default 1000).
+    /// At most this many of the newest events (default 1000, at most 10,000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
 }
@@ -247,6 +247,9 @@ pub struct HistoryReply {
     pub now: Timestamp,
     /// There are older events than `limit` allowed.
     pub more: bool,
+    /// Saved events from before this time were deleted, at `max_size_mb` or
+    /// `max_days`. Only known without `more`.
+    pub deleted_before: Option<Timestamp>,
     /// Oldest first.
     pub events: Vec<ItemJson>,
 }

@@ -123,7 +123,7 @@ adds them too.
 ### `ansage history [PREFIX | ADDRESS] [--neighbor NEIGHBOR] [--type TYPE,...] [--since TIME] [--until TIME] [--limit N]`
 
 The same events from the past, oldest first, always with learned routes. At most the newest
-`--limit` (default 1000).
+`--limit` (default 1000, up to 10000).
 
 ```txt
 $ ansage history 203.0.113.0/24 --since 10m
@@ -182,6 +182,8 @@ persist = true
 - Learned routes are saved only with `persist_routes`. Loading a full table is faster than the
   disk thread, so expect gaps then.
 - The oldest files are deleted at `max_size_mb` (100) or `max_days` (30).
+- Turning `persist` on saves what is still in memory too, with reasons and user IDs.
+- When older files were deleted, the first line says so: `-- saved events before ... were deleted --`.
 - Routing never waits for the disk. When a write fails, ansage logs it and tries again. A crash
   can lose about the last 100 ms.
 - Turning `persist` off keeps the files and stops showing them. Delete them by hand if you no
@@ -190,7 +192,8 @@ persist = true
 ### JSON
 
 With `--json`, `watch` prints one event per line, without the first line. `history` prints an
-object with `events`, `more` (older events were left out), `started` and `now`. An entry has
+object with `events`, `more` (older events were left out), `deleted_before` (saved events from
+before this time were deleted, else null), `started` and `now`. An entry has
 `seq` (counts up from 1 at every start), `at` (unix milliseconds), `type` and the fields that
 apply. A gap is `{"gap":48210,"routes":true,"before":1797948202000}`, the start of ansage
 `{"started":1797948602000}`. `seq` and `neighbor_id` only mean something within one run, so

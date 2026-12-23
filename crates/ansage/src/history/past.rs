@@ -1,7 +1,7 @@
 //! Past events for `ansage history`: from memory, and from the files of
 //! [`Disk`] what memory no longer has.
 
-use std::{borrow::Cow, fs, io, time::UNIX_EPOCH};
+use std::{borrow::Cow, collections::VecDeque, fs, io, time::UNIX_EPOCH};
 
 use serde::Deserialize;
 
@@ -29,6 +29,9 @@ pub struct Past {
     pub items: Vec<ItemJson>,
     /// There are older events than `limit` allowed.
     pub more: bool,
+    /// Saved events from before this time were deleted. None: none were, or
+    /// `more`.
+    pub deleted_before: Option<Timestamp>,
 }
 
 /// Something from this run or an earlier one.
@@ -60,20 +63,17 @@ pub fn past(log: &Log, disk: Option<&Disk>, query: &Query) -> io::Result<Past> {
         .map(|item| ItemJson::new(item, &names, query.private));
     let start = ItemJson::Start(StartJson {
         started: query.started,
-        continued: false,
     });
     let Some((disk, _)) = saved else {
         let shown = !batch.more && query.wants_time(query.started.0);
         return Ok(Past {
             items: shown.then_some(start).into_iter().chain(memory).collect(),
             more: batch.more,
+            deleted_before: None,
         });
     };
 
-    let mut entries = {
-        let _one_at_a_time = disk.reading();
-        read(disk, query)?
-    };
+    let (mut entries, deleted_before) = read(disk, query)?;
     let mut current = entries.split_off(entries.partition_point(|e| !e.current));
     let mut memory: Vec<Entry> = memory
         .map(|item| Entry {
@@ -110,9 +110,11 @@ pub fn past(log: &Log, disk: Option<&Disk>, query: &Query) -> io::Result<Past> {
         .drain(..cut)
         .filter(|e| !matches!(e.item, ItemJson::Start(_)))
         .count();
+    let more = batch.more || cut_events > 0;
     Ok(Past {
         items: kept.into_iter().map(|e| e.item).collect(),
-        more: batch.more || cut_events > 0,
+        more,
+        deleted_before: deleted_before.filter(|_| !more),
     })
 }
 
@@ -128,16 +130,15 @@ fn place_gaps(entries: &mut [Entry]) {
 }
 
 /// What the files have: at least the newest `limit`, if there are as many.
-fn read(disk: &Disk, query: &Query) -> io::Result<Vec<Entry>> {
+/// And the time before which events were deleted, if it got there.
+fn read(disk: &Disk, query: &Query) -> io::Result<(Vec<Entry>, Option<Timestamp>)> {
     let mut parts = Vec::new();
-    let mut count = 0;
+    let mut found = 0;
+    let mut deleted_before = None;
     for file in disk::files(disk.dir())?.into_iter().rev() {
         let written = file.modified.duration_since(UNIX_EPOCH).unwrap_or_default();
-        if query
-            .filter
-            .since
-            .is_some_and(|t| u128::from(t.0) > written.as_millis())
-        {
+        let since = query.filter.since;
+        if since.is_some_and(|t| u128::from(t.0) > written.as_millis()) {
             continue;
         }
         let bytes = match fs::read(&file.path) {
@@ -147,13 +148,63 @@ fn read(disk: &Disk, query: &Query) -> io::Result<Vec<Entry>> {
             Err(err) => return Err(err),
         };
         let part = parse(&bytes, query);
-        count += part.len();
-        parts.push(part);
-        if count > query.limit {
+        found += part.events;
+        let asked = since.is_none_or(|t| t.0 < file.created);
+        deleted_before = (!part.first && asked).then_some(Timestamp(file.created));
+        parts.push(part.entries);
+        if found > query.limit {
+            deleted_before = None;
             break;
         }
     }
-    Ok(parts.into_iter().rev().flatten().collect())
+    Ok((parts.into_iter().rev().flatten().collect(), deleted_before))
+}
+
+/// The newest entries of a file.
+struct Part {
+    entries: Vec<Entry>,
+    /// How many are not a start.
+    events: usize,
+    /// There never was an older file.
+    first: bool,
+}
+
+/// Something found in a file; events are parsed once it is clear that they
+/// are among the newest.
+struct Found<'a> {
+    what: What<'a>,
+    current: bool,
+    seq: u64,
+}
+
+enum What<'a> {
+    Item(ItemJson),
+    Event(&'a [u8]),
+}
+
+/// Keeps the newest: one more than the limit says that there are more.
+struct Newest<'a> {
+    found: VecDeque<Found<'a>>,
+    events: usize,
+    limit: usize,
+}
+
+impl<'a> Newest<'a> {
+    fn push(&mut self, what: What<'a>, current: bool, seq: u64) {
+        let start = |f: &Found| matches!(f.what, What::Item(ItemJson::Start(_)));
+        let new = Found { what, current, seq };
+        if !start(&new) {
+            self.events += 1;
+        } else if self.found.back().is_some_and(start) {
+            self.found.pop_back();
+        }
+        self.found.push_back(new);
+        while self.events > self.limit + 1 {
+            if self.found.pop_front().is_some_and(|f| !start(&f)) {
+                self.events -= 1;
+            }
+        }
+    }
 }
 
 /// What a line says that decides whether it is wanted.
@@ -162,6 +213,8 @@ struct Line<'a> {
     started: Option<u64>,
     #[serde(default)]
     continued: bool,
+    #[serde(default)]
+    first: bool,
     gap: Option<u64>,
     #[serde(default)]
     routes: bool,
@@ -181,8 +234,13 @@ struct Line<'a> {
     to: Option<Cow<'a, str>>,
 }
 
-fn parse(bytes: &[u8], query: &Query) -> Vec<Entry> {
-    let mut entries: Vec<Entry> = Vec::new();
+fn parse(bytes: &[u8], query: &Query) -> Part {
+    let mut newest = Newest {
+        found: VecDeque::new(),
+        events: 0,
+        limit: query.limit,
+    };
+    let mut first = false;
     let mut current = false;
     // Time and number of the last event.
     let (mut last, mut last_seq) = (0, 0);
@@ -194,7 +252,7 @@ fn parse(bytes: &[u8], query: &Query) -> Vec<Entry> {
         } else {
             query.filter.wants_events()
         };
-        let since = query.filter.since.zip(before).is_none_or(|(s, b)| b > s.0);
+        let since = query.filter.since.zip(before).is_none_or(|(s, b)| b >= s.0);
         let until = query.filter.until.is_none_or(|u| last <= u.0);
         (wanted && since && until).then(|| {
             let before = before.map(Timestamp);
@@ -215,63 +273,62 @@ fn parse(bytes: &[u8], query: &Query) -> Vec<Entry> {
         };
         if unreadable > 0 {
             let before = line.at.or(line.started).or(line.before);
-            let item = gap(std::mem::take(&mut unreadable), false, before, last);
-            entries.extend(item.map(|item| Entry {
-                item,
-                current,
-                seq: last_seq + 1,
-            }));
+            if let Some(gap) = gap(std::mem::take(&mut unreadable), false, before, last) {
+                newest.push(What::Item(gap), current, last_seq + 1);
+            }
         }
         if let Some(started) = line.started {
+            first |= line.first;
             current = started == query.started.0;
-            last = started;
-            last_seq = 0;
+            (last, last_seq) = (started, 0);
             if !line.continued && query.wants_time(started) {
                 let started = Timestamp(started);
-                let item = ItemJson::Start(StartJson {
-                    started,
-                    continued: false,
-                });
-                entries.push(Entry {
-                    item,
-                    current,
-                    seq: 0,
-                });
+                let start = ItemJson::Start(StartJson { started });
+                newest.push(What::Item(start), current, 0);
             }
         } else if let Some(missing) = line.gap {
-            let item = gap(missing, line.routes, line.before, last);
-            entries.extend(item.map(|item| Entry {
-                item,
-                current,
-                seq: last_seq + 1,
-            }));
+            if let Some(gap) = gap(missing, line.routes, line.before, last) {
+                newest.push(What::Item(gap), current, last_seq + 1);
+            }
         } else if let (Some(seq), Some(at), Some(kind)) = (line.seq, line.at, line.kind) {
             (last, last_seq) = (at, seq);
-            if !query.wants_line(&line, at, kind, current) {
-                continue;
+            if query.wants_line(&line, at, kind, current) {
+                newest.push(What::Event(text), current, seq);
             }
-            let Ok(mut event) = serde_json::from_slice::<serde_json::Map<_, _>>(text) else {
-                continue;
-            };
-            if !query.private {
-                event.remove("user");
-            }
-            if !current {
-                event.remove("neighbor_id");
-            }
-            let item = ItemJson::Saved(event);
-            entries.push(Entry { item, current, seq });
         }
     }
-    if unreadable > 0 {
-        let item = gap(unreadable, false, None, last);
-        entries.extend(item.map(|item| Entry {
-            item,
-            current,
-            seq: last_seq + 1,
-        }));
+    if let Some(gap) = (unreadable > 0)
+        .then(|| gap(unreadable, false, None, last))
+        .flatten()
+    {
+        newest.push(What::Item(gap), current, last_seq + 1);
     }
-    entries
+    let event = |text: &[u8], current: bool| {
+        let mut event: serde_json::Map<_, _> = serde_json::from_slice(text).ok()?;
+        if !query.private {
+            event.remove("user");
+        }
+        if !current {
+            event.remove("neighbor_id");
+        }
+        Some(ItemJson::Saved(event))
+    };
+    let entries = newest.found.into_iter().filter_map(|found| {
+        let item = match found.what {
+            What::Item(item) => item,
+            What::Event(text) => event(text, found.current)?,
+        };
+        Some(Entry {
+            item,
+            current: found.current,
+            seq: found.seq,
+        })
+    });
+    Part {
+        entries: entries.collect(),
+        events: newest.events,
+        first,
+    }
 }
 
 impl Query {

@@ -262,7 +262,7 @@ impl Rib {
         rule: Option<usize>,
         attrs: Option<Attrs>,
     ) {
-        let data = Data::Rejected {
+        let data = || Data::Rejected {
             reason,
             rule,
             attrs,
@@ -306,7 +306,7 @@ impl Rib {
             }
         };
         if route.source != LOCAL && replaced != Some(route.attrs) {
-            let data = Data::Learned(self.pool.event_attrs(route.attrs));
+            let data = || Data::Learned(self.pool.event_attrs(route.attrs));
             self.log.record_route(prefix, Some(route.source), data);
         }
         if let Some(old) = replaced {
@@ -336,7 +336,7 @@ impl Rib {
         self.pool.release(attrs);
         if peer != LOCAL {
             self.log
-                .record_route(prefix, Some(peer), Data::Lost(reason));
+                .record_route(prefix, Some(peer), || Data::Lost(reason));
         }
         if let Some(state) = self.peers.get_mut(&peer) {
             state.received[family_index(prefix.afi())] -= 1;

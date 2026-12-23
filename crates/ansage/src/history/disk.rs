@@ -8,7 +8,7 @@
 //!
 //! Files are `history-<creation time>.jsonl`, with one event or gap per line
 //! as `ansage watch --json` prints them. Every run of the daemon starts with
-//! a [`StartJson`] line, and so does every file.
+//! a [`Header`] line, and so does every file.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -16,15 +16,16 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc,
         mpsc::{self, RecvTimeoutError},
     },
     time::{Duration, Instant, SystemTime},
 };
 
+use serde::Serialize;
 use tracing::{error, info, warn};
 
-use super::{Cursor, Filter, Item, ItemJson, Log, json::StartJson};
+use super::{Cursor, Filter, Item, ItemJson, Log};
 use crate::{config::History, peer::status::Timestamp};
 
 /// How long an event stays in memory only; a crash loses these.
@@ -34,6 +35,19 @@ const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
 /// A query reads whole files, and the oldest is deleted as a whole.
 const MAX_FILE: u64 = 16 << 20;
 const DAY_MS: u64 = 86_400_000;
+
+#[derive(Debug, Serialize)]
+struct Header {
+    /// Start of the daemon.
+    started: Timestamp,
+    /// Not the start of the run, but another file of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    continued: bool,
+    /// The first file ever: where the oldest file does not say so, older
+    /// ones were deleted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    first: bool,
+}
 
 enum Command {
     Settings(History),
@@ -48,8 +62,6 @@ enum Command {
 pub struct Disk {
     dir: Arc<Path>,
     commands: mpsc::Sender<Command>,
-    /// One query reads files at a time.
-    reading: Arc<Mutex<()>>,
 }
 
 impl Disk {
@@ -71,11 +83,7 @@ impl Disk {
         std::thread::Builder::new()
             .name("history".into())
             .spawn(move || writer.run(&rx))?;
-        Ok(Self {
-            dir,
-            commands,
-            reading: Arc::default(),
-        })
+        Ok(Self { dir, commands })
     }
 
     pub fn set(&self, settings: History) {
@@ -99,10 +107,6 @@ impl Disk {
 
     pub(super) fn dir(&self) -> &Path {
         &self.dir
-    }
-
-    pub(super) fn reading(&self) -> MutexGuard<'_, ()> {
-        self.reading.lock().expect("never poisoned")
     }
 }
 
@@ -217,10 +221,12 @@ impl Writer {
         let usable = |open: &Open| {
             !full(open.size, open.created) && open.file.metadata().is_ok_and(|m| m.nlink() > 0)
         };
+        let mut first = false;
         let mut open = match self.file.take().filter(usable) {
             Some(open) => open,
             None => {
                 let last = files(&self.dir)?.pop();
+                first = last.is_none() && !self.announced;
                 match last {
                     Some(last) if !full(last.size, last.created) => {
                         Open::new(&self.dir, last.created)?
@@ -236,11 +242,12 @@ impl Writer {
             lines.push(b'\n');
         }
         if open.size == 0 || !self.announced {
-            let start = StartJson {
+            let header = Header {
                 started: self.started,
                 continued: self.announced,
+                first,
             };
-            line(&mut lines, &start)?;
+            line(&mut lines, &header)?;
         }
         let names = self.log.neighbors();
         for item in items {
@@ -322,7 +329,7 @@ fn max_size(settings: &History) -> u64 {
     u64::from(settings.max_size_mb) << 20
 }
 
-fn line(lines: &mut Vec<u8>, value: &impl serde::Serialize) -> io::Result<()> {
+fn line(lines: &mut Vec<u8>, value: &impl Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut *lines, value)?;
     lines.push(b'\n');
     Ok(())
@@ -330,7 +337,7 @@ fn line(lines: &mut Vec<u8>, value: &impl serde::Serialize) -> io::Result<()> {
 
 pub(super) struct Saved {
     pub path: PathBuf,
-    created: u64,
+    pub created: u64,
     size: u64,
     pub modified: SystemTime,
 }
