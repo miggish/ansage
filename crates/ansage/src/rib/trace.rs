@@ -8,7 +8,7 @@ use ansage_bgp::wire::{AsPath, LargeCommunity, NextHop, Origin, PathAttr, Prefix
 
 use super::{
     Rib,
-    export::SessionView,
+    export::{Neighbors, SessionView},
     family_index,
     import::reserved,
     msg::{PeerSettings, RouteInfo},
@@ -354,7 +354,7 @@ impl Rib {
                         false,
                     ),
                 };
-                let decision = self.decide(peer, settings, session, prefix, best);
+                let decision = self.decide(self, peer, settings, session, prefix, best);
                 ExportTrace {
                     peer,
                     address: settings.address,

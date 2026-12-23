@@ -13,7 +13,9 @@ use bytes::{BufMut, BytesMut};
 use tracing::{debug, info, warn};
 
 use super::{
-    Rib, family_index,
+    Rib,
+    export::Neighbors,
+    family_index,
     msg::PeerMsg,
     pool::AttrId,
     prefer,

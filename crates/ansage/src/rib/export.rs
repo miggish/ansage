@@ -49,6 +49,17 @@ impl SessionView {
     }
 }
 
+/// What a decision needs to know about the other neighbors: as they are, or
+/// as a config that is not active yet would make them.
+pub(super) trait Neighbors {
+    /// Where a route from `source` came from, as policy sees it.
+    fn policy_source(&self, source: SourceId) -> policy::Source;
+
+    /// A session to a neighbor with role "provider" is up: neighbors with
+    /// `default_route` get one.
+    fn provider_up(&self) -> bool;
+}
+
 /// Whether a session gets a prefix: the outgoing attributes (without
 /// NEXT_HOP), why, and the filter rule that decided.
 #[derive(Debug, Clone)]
@@ -245,7 +256,7 @@ impl Rib {
             Prefix::V6(p) => self.v6.best(&p),
         };
         let session = SessionView::of(state);
-        let decision = self.decide(state.up.peer, &state.settings, session, prefix, best);
+        let decision = self.decide(self, state.up.peer, &state.settings, session, prefix, best);
         (decision, best.is_some_and(|r| r.source == LOCAL))
     }
 
@@ -255,6 +266,7 @@ impl Rib {
     /// the pool.
     pub(super) fn decide(
         &self,
+        neighbors: &impl Neighbors,
         peer: SourceId,
         settings: &PeerSettings,
         session: SessionView,
@@ -270,7 +282,7 @@ impl Rib {
         }
         let local_asn = self.config.local_asn;
         if settings.default_route && default_routes().contains(&prefix) {
-            if !self.provider_up() {
+            if !neighbors.provider_up() {
                 return Decision::no("default_route: no provider session is up");
             }
             let attrs = vec![
@@ -297,7 +309,7 @@ impl Rib {
             Export::Filter(filter) => Some(filter),
         };
         let attrs = self.pool.attrs(best.attrs);
-        let source = self.policy_source(best.source);
+        let source = neighbors.policy_source(best.source);
         if let Err(reason) = policy::guard(source, settings.role, &attrs) {
             return Decision::no(reason);
         }
