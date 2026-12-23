@@ -24,6 +24,7 @@ use crate::{
 
 use super::{
     Outbound, PeerState, Rib, STALE_PATH_TIME, Stale, family_index,
+    hints::Offered,
     msg::{PeerMsg, PeerSettings, PeerUp},
     table::SourceId,
 };
@@ -46,6 +47,7 @@ impl Rib {
             received,
             limit_warned: [false; 2],
             torn_down: false,
+            offered: Offered::new(now),
             out: Outbound {
                 ready: true,
                 ..Outbound::default()
@@ -119,6 +121,7 @@ impl Rib {
         if old.import == settings.import {
             return;
         }
+        state.offered = Offered::new(Instant::now());
         if settings.import == Import::None {
             self.stale.remove(&peer);
             let removed = self.remove_routes(peer, [true, true], "import is none now");

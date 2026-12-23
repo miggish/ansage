@@ -19,6 +19,7 @@
 
 mod export;
 mod fib;
+mod hints;
 mod impact;
 mod import;
 mod msg;
@@ -30,6 +31,7 @@ pub mod table;
 mod trace;
 
 pub use export::encode_batch;
+pub use hints::Hint;
 pub use impact::{
     ChangedMeanwhile, ImpactWarning, NeighborChange, NeighborImpact, OwnImpact, RouteDiff,
     Run as ImpactRun, Target, TargetNeighbor,
@@ -91,6 +93,7 @@ struct PeerState {
     limit_warned: [bool; 2],
     /// Max-prefix teardown sent; ignore further updates until Down.
     torn_down: bool,
+    offered: hints::Offered,
     out: Outbound,
 }
 

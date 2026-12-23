@@ -347,3 +347,22 @@ Apply this configuration: ansage reload --expect 00112233aabbccdd
 "
     );
 }
+
+#[test]
+fn doctor_hints_come_after_the_checks() {
+    let reply = json!({
+        "healthy": true, "issues": [], "peers": 1, "disabled": 0,
+        "rib": {"prefixes_ipv4": 1, "prefixes_ipv6": 0},
+        "hints": [{"id": "drained", "text": "ansage is drained", "command": "ansage undrain"}],
+    });
+    assert_eq!(
+        doctor(&reply),
+        "1 peers, 0 disabled, 1 IPv4 and 0 IPv6 prefixes
+All checks passed
+
+Hints, if routes are missing:
+- ansage is drained
+  Next: ansage undrain
+"
+    );
+}

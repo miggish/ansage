@@ -282,6 +282,8 @@ impl PeerSettings {
 #[derive(Debug)]
 pub enum Query {
     Summary(oneshot::Sender<RibSummary>),
+    /// For `ansage doctor`.
+    Hints(oneshot::Sender<Vec<(SourceId, super::Hint)>>),
     /// All candidates of exactly this prefix, the best first.
     Prefix {
         prefix: Prefix,

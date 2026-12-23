@@ -14,6 +14,9 @@ ansage watch                     # the same as it happens
 journalctl -u ansage -f          # the log
 ```
 
+`ansage doctor` also prints hints when something explains missing routes, for example that all
+routes of a neighbor were rejected and why. See [the list](/docs/reference/cli#ansage-doctor---json).
+
 More detail in the log: `RUST_LOG=ansage=debug` in the unit's environment
 (`systemctl edit ansage`, then `[Service]` `Environment=RUST_LOG=ansage=debug`).
 `--log-format json` writes one JSON object per line for a log pipeline.

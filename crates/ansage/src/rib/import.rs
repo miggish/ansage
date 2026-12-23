@@ -62,6 +62,9 @@ impl Rib {
             if let Some(sync) = self.fib_sync() {
                 sync.done(peer, Some(afi));
             }
+            if let Some(state) = self.peers.get_mut(&peer) {
+                state.offered.end_of_rib(afi);
+            }
             let removed = self.drop_stale(peer, Some(afi));
             if removed > 0 {
                 info!(
@@ -93,6 +96,9 @@ impl Rib {
         let ignored = total - announced.len() - mp_announced.len();
         if ignored > 0 {
             debug!(peer, ignored, "ignoring multicast/reserved prefixes");
+            if let Some(state) = self.peers.get_mut(&peer) {
+                state.offered.reject("multicast or reserved prefix");
+            }
         }
 
         // Routes that may not be used replace (withdraw) older routes for
@@ -270,6 +276,9 @@ impl Rib {
             attrs,
         };
         self.log.record_route(prefix, Some(peer), data);
+        if let Some(state) = self.peers.get_mut(&peer) {
+            state.offered.reject(reason);
+        }
         self.withdraw(peer, prefix, "replaced by a rejected route");
     }
 
@@ -294,6 +303,9 @@ impl Rib {
             if new && let Some(state) = self.peers.get_mut(&peer) {
                 state.received[family_index(prefix.afi())] += 1;
             }
+        }
+        if let Some(state) = self.peers.get_mut(&peer) {
+            state.offered.accepted += prefixes.len() as u64;
         }
         self.pool.release(attrs);
     }

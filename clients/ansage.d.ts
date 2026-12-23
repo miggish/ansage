@@ -46,6 +46,7 @@ export interface Plan {
 export interface DoctorReport {
     healthy: boolean;
     issues: Array<string>;
+    hints: Array<DoctorHint>;
     peers: number;
     disabled: number;
     rib: Stats;
@@ -242,6 +243,14 @@ export interface History {
     persist_routes: boolean;
     max_size_mb: number;
     max_days: number;
+}
+
+export interface DoctorHint {
+    id: string;
+    neighbor?: string;
+    prefixes?: Array<string>;
+    text: string;
+    command: string;
 }
 
 export interface KernelReport {
