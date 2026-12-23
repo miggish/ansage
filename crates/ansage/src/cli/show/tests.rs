@@ -275,3 +275,75 @@ fn managed_and_drained_prefixes_in_the_summary() {
         "{out}"
     );
 }
+
+#[test]
+fn impact_separates_certain_and_uncertain_routes() {
+    let none = json!({"count": 0, "examples": []});
+    let reply = json!({
+        "id": "00112233aabbccdd",
+        "now": 0,
+        "plan": {"updated": ["192.0.2.1:179"]},
+        "neighbors": [
+            {
+                "address": "192.0.2.1:179", "change": "updated", "session": "up",
+                "restarts": false,
+                "sends": {
+                    "now": 3, "after": 1204, "uncertain": 12,
+                    "new": {"count": 1201, "examples": ["10.0.0.0/24", "10.0.1.0/24"]},
+                    "withdrawn": none, "changed": none,
+                },
+                "receives": {"now": 0, "after": 0, "uncertain": 0, "may_send_more": false},
+                "more_from": ["192.0.2.2:179"],
+            },
+            {
+                "address": "192.0.2.2:179", "change": "removed", "session": "up",
+                "restarts": false,
+                "sends": {
+                    "now": 1, "after": 0, "uncertain": 0,
+                    "new": none, "withdrawn": {"count": 1, "examples": ["203.0.113.0/24"]},
+                    "changed": none,
+                },
+                "receives": {"now": 5, "after": 5, "uncertain": 0, "may_send_more": true},
+                "more_from": [],
+            },
+        ],
+        "own": [{
+            "prefix": "203.0.113.0/24", "announced_now": true, "announced_after": true,
+            "neighbors_now": ["192.0.2.2:179"], "neighbors_after": [],
+        }],
+        "kernel": null,
+        "warnings": [{"kind": "no_routes", "text": "Something is wrong"}],
+        "meanwhile": {"routes": 7, "sessions": 0},
+    });
+    let out = impact(&reply);
+    let (first, rest) = out.split_once('\n').unwrap();
+    assert!(first.starts_with("Preview 00112233aabbccdd, "));
+    assert!(first.ends_with(", nothing applied"));
+    assert_eq!(
+        rest,
+        "Neighbors updated without reconnecting: 192.0.2.1:179
+
+192.0.2.1:179
+  sends: 3 now, at least 1,204 after, 12 uncertain
+    1,201 new: 10.0.0.0/24, 10.0.1.0/24, ...
+    could also receive new routes from 192.0.2.2:179
+  receives: 0 now, 0 after
+
+192.0.2.2:179 (removed)
+  sends: 1 now, 0 after
+    1 withdrawn: 203.0.113.0/24
+  receives: 5 now, at least 5 after
+
+Own prefixes:
+  203.0.113.0/24: neighbors: 1 now, 0 after
+    no longer: 192.0.2.2:179
+
+Warnings:
+  - Something is wrong
+
+While this was computed, 7 best routes and 0 sessions changed.
+
+Apply this configuration: ansage reload --expect 00112233aabbccdd
+"
+    );
+}

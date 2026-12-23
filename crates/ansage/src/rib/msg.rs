@@ -305,6 +305,11 @@ pub enum Query {
         query: super::TestQuery,
         reply: oneshot::Sender<Result<super::Trace, String>>,
     },
+    /// The next step of a reload preview (boxed: it is large).
+    Impact {
+        run: Box<super::ImpactRun>,
+        reply: oneshot::Sender<Box<super::ImpactRun>>,
+    },
     /// Up to `limit` best routes of a family. The tables are hash maps, so
     /// this is a sample sorted by prefix, not a page of a stable order.
     Routes {

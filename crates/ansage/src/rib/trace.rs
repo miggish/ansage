@@ -305,7 +305,7 @@ impl Rib {
         }
     }
 
-    fn routes(&self, prefix: Prefix) -> &[Route] {
+    pub(super) fn routes(&self, prefix: Prefix) -> &[Route] {
         match prefix {
             Prefix::V4(p) => self.v4.routes(&p),
             Prefix::V6(p) => self.v6.routes(&p),

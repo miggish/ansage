@@ -5,6 +5,7 @@
 //! and shows missing fields as "-".
 
 mod actions;
+mod impact;
 mod peers;
 mod routes;
 mod summary;
@@ -12,6 +13,7 @@ mod summary;
 pub use actions::{
     doctor, drain, drain_prefixes, own, peer_action, reload, reload_status, restart_plan,
 };
+pub use impact::impact;
 pub use peers::peers;
 pub use routes::{fib, rib};
 pub use summary::summary;

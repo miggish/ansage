@@ -238,18 +238,7 @@ impl Rib {
 
     pub(super) fn insert_own(&mut self, prefix: Prefix) {
         self.protected.insert(prefix);
-        // An empty AS_PATH; the local AS, next hop and LOCAL_PREF are added
-        // per peer on export. Drained (RFC 8326): LOCAL_PREF 0 (kept on
-        // iBGP only) and GRACEFUL_SHUTDOWN.
-        let mut own = vec![
-            PathAttr::Origin(Origin::Igp),
-            PathAttr::AsPath(AsPath::default()),
-        ];
-        if self.is_drained(&prefix) {
-            own.push(PathAttr::LocalPref(0));
-            own.push(PathAttr::Communities(vec![GRACEFUL_SHUTDOWN]));
-        }
-        let attrs = self.pool.intern(&own, None);
+        let attrs = self.pool.intern(&self.own_attrs(&prefix), None);
         self.insert(
             prefix,
             Route {
@@ -257,5 +246,21 @@ impl Rib {
                 attrs,
             },
         );
+    }
+
+    /// What our own route for `prefix` is stored with.
+    pub(super) fn own_attrs(&self, prefix: &Prefix) -> Vec<PathAttr> {
+        // An empty AS_PATH; the local AS, next hop and LOCAL_PREF are added
+        // per peer on export. Drained (RFC 8326): LOCAL_PREF 0 (kept on
+        // iBGP only) and GRACEFUL_SHUTDOWN.
+        let mut own = vec![
+            PathAttr::Origin(Origin::Igp),
+            PathAttr::AsPath(AsPath::default()),
+        ];
+        if self.is_drained(prefix) {
+            own.push(PathAttr::LocalPref(0));
+            own.push(PathAttr::Communities(vec![GRACEFUL_SHUTDOWN]));
+        }
+        own
     }
 }

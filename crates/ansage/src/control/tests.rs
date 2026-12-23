@@ -71,6 +71,7 @@ fn context() -> (Arc<Context>, mpsc::Sender<RibMsg>, Vec<status::Reporter>) {
     let ctx = Arc::new(Context {
         log,
         queries: Default::default(),
+        previews: tokio::sync::Semaphore::new(1),
         disk: None,
         fib: None,
         asn: 64500,
@@ -625,12 +626,21 @@ async fn preview_and_apply_send_distinct_daemon_requests() {
     for (cmd, action) in [
         ("reload_status", ReloadAction::Status(None)),
         ("reload_preview", ReloadAction::Preview),
-        ("reload", ReloadAction::Apply),
+        ("reload", ReloadAction::Apply { expect: None }),
         ("confirm", ReloadAction::Confirm),
         ("rollback", ReloadAction::Rollback),
         (
             "reload_confirmed",
-            ReloadAction::Timed(30u32.try_into().unwrap()),
+            ReloadAction::Timed {
+                seconds: 30u32.try_into().unwrap(),
+                expect: None,
+            },
+        ),
+        (
+            "reload_expected",
+            ReloadAction::Apply {
+                expect: Some("1a".into()),
+            },
         ),
     ] {
         let mut input = serde_json::json!({"cmd":cmd});
@@ -640,6 +650,10 @@ async fn preview_and_apply_send_distinct_daemon_requests() {
             assert!(serde_json::from_value::<Envelope>(input.clone()).is_err());
             input["seconds"] = serde_json::json!(30);
         }
+        if cmd == "reload_expected" {
+            assert!(serde_json::from_value::<Envelope>(input.clone()).is_err());
+            input["id"] = serde_json::json!("1a");
+        }
         let envelope: Envelope = serde_json::from_value(input).unwrap();
         let daemon = async {
             let request = rx.recv().await.unwrap();
@@ -647,8 +661,15 @@ async fn preview_and_apply_send_distinct_daemon_requests() {
                 std::mem::discriminant(&request.action),
                 std::mem::discriminant(&action)
             );
-            if let ReloadAction::Timed(seconds) = request.action {
-                assert_eq!(seconds.get(), 30);
+            match request.action {
+                ReloadAction::Timed { seconds, expect } => {
+                    assert_eq!((seconds.get(), expect), (30, None));
+                }
+                ReloadAction::Apply { expect } => {
+                    let id = (cmd == "reload_expected").then(|| "1a".to_string());
+                    assert_eq!(expect, id);
+                }
+                _ => {}
             }
             request
                 .reply

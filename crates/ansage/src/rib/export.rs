@@ -195,6 +195,7 @@ impl Rib {
     /// The best route of `prefix` changed: re-evaluate it for every peer
     /// whose export could be affected.
     pub(super) fn mark_dirty(&mut self, prefix: Prefix, change: Change) {
+        self.changes.routes += 1;
         let source = |route: Option<Route>| route.map(|r| r.source);
         let (from, to) = (source(change.before), source(change.after));
         let local = |route: Option<Route>| source(route) == Some(LOCAL);

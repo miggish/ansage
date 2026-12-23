@@ -56,6 +56,13 @@ impl Rib {
             Query::Test { query, reply } => {
                 let _ = reply.send(self.trace(query));
             }
+            Query::Impact { mut run, reply } => {
+                // Nobody waits for it any more.
+                if !reply.is_closed() {
+                    self.impact_step(&mut run);
+                    let _ = reply.send(run);
+                }
+            }
             Query::AdjOut {
                 peer,
                 afi,

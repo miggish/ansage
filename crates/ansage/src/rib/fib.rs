@@ -151,11 +151,16 @@ impl Rib {
         if best.source == LOCAL || !self.config.peers.get(&best.source)?.install {
             return None;
         }
+        self.route_next_hop(prefix, best)
+    }
+
+    /// Where the kernel can forward to for `route`, if it reaches that.
+    pub(super) fn route_next_hop(&self, prefix: &Prefix, route: Route) -> Option<Gateway> {
         self.pool
             .forwarding_gateway(
-                best.attrs,
+                route.attrs,
                 prefix.afi() == Afi::IPV6,
-                self.source_oif(best.source),
+                self.source_oif(route.source),
             )
             .filter(|hop| !self.unreachable.contains(hop))
     }

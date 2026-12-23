@@ -30,6 +30,7 @@ use super::{
 
 impl Rib {
     pub(super) fn peer_up(&mut self, up: PeerUp, now: Instant) {
+        self.changes.sessions += 1;
         let peer = up.peer;
         let settings = self.config.peers.get(&peer).cloned().unwrap_or_default();
         // Stale routes are still in the tables and count until removed.
@@ -242,6 +243,7 @@ impl Rib {
         let Some(state) = self.peers.remove(&peer) else {
             return;
         };
+        self.changes.sessions += 1;
         let info = state.source_info();
         self.release_outbound(state.out);
         if state.settings.role == Some(NeighborRole::Provider) {

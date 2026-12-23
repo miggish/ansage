@@ -18,6 +18,8 @@
 //! {"cmd":"peer","peer":"10.0.0.1","action":"enable"}      also "reset"
 //! {"cmd":"reload"}                       re-read the config file
 //! {"cmd":"reload_preview"}               validate and plan without applying
+//! {"cmd":"reload_impact"}                the plan and what it changes, with an ID
+//! {"cmd":"reload_expected","id":"ID"}    reload only what that preview showed
 //! {"cmd":"reload_status"}                confirmation timer, outcome and disk comparison
 //! {"cmd":"doctor"}                       session, RIB and kernel status
 //! {"cmd":"watch","neighbor":"10.0.0.1"}  the summary, then one line per event
@@ -53,7 +55,7 @@ use crate::{
     config::{Community, LargeCommunityValue, NeighborRole},
     history::{ItemJson, Kind},
     peer::status::{CounterSnapshot, NeighborInfo, PeerStatus, Timestamp},
-    rib::{LOCAL, PeerRibStatus, RouteInfo, SourceId, Stats, TestQuery, TestRoute, Trace},
+    rib::{Impact, LOCAL, PeerRibStatus, RouteInfo, SourceId, Stats, TestQuery, TestRoute, Trace},
 };
 
 /// Protocol version spoken by this build.
@@ -157,6 +159,20 @@ pub enum Request {
     // the plan.
     #[serde(rename = "reload_preview")]
     ReloadPreview,
+    /// The plan and what it would change for the neighbors, the kernel and
+    /// our own prefixes, with an ID for `reload_expected`.
+    #[serde(rename = "reload_impact")]
+    ReloadImpact,
+    /// A reload that is refused when the running config or the file changed
+    /// since the preview with this ID. A separate command: an older daemon
+    /// would ignore the ID and reload.
+    #[serde(rename = "reload_expected")]
+    ReloadExpected {
+        id: String,
+        /// As in `reload_confirmed`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seconds: Option<std::num::NonZeroU32>,
+    },
     #[serde(rename = "reload_status")]
     ReloadStatus,
     #[serde(rename = "reload_confirmed")]
@@ -548,6 +564,19 @@ pub struct ManagedPrefix {
     pub prefix: String,
     /// false: withdrawn, waiting for `ansage announce`.
     pub announced: bool,
+}
+
+/// Reply to `reload_impact`.
+#[derive(Debug, Serialize)]
+pub struct ImpactReply {
+    /// For `reload_expected`. Valid until the running config or the file
+    /// changes, or ansage restarts.
+    pub id: String,
+    pub now: Timestamp,
+    /// What `reload_preview` answers.
+    pub plan: serde_json::Value,
+    #[serde(flatten)]
+    pub impact: Impact,
 }
 
 /// A safe subset of the daemon configuration, excluding authentication
