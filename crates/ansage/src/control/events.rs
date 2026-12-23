@@ -1,6 +1,9 @@
 //! Requests for events: `history`, and the filters it shares with `watch`.
 
-use std::net::{IpAddr, SocketAddr};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+};
 
 use tokio::sync::Semaphore;
 
@@ -19,9 +22,32 @@ use crate::{
 /// Most events one reply has. An event takes some kB while a reply is built.
 const MAX_EVENTS: usize = 10_000;
 
-/// One query at a time, so that many clients can neither slow down routing
-/// nor use up the memory.
-static QUERY: Semaphore = Semaphore::const_new(1);
+/// Bounds what history queries cost.
+pub struct Queries {
+    /// One runs at a time, so that many clients can neither slow down
+    /// routing nor use up the memory.
+    pub(super) turn: Arc<Semaphore>,
+    /// Queries running or waiting, over the control socket and over HTTP.
+    /// Few enough that they leave connections for `ansage withdraw`, and
+    /// apart so that HTTP clients cannot keep out the operator.
+    control: Semaphore,
+    http: Semaphore,
+}
+
+impl Default for Queries {
+    fn default() -> Self {
+        Self {
+            turn: Arc::new(Semaphore::new(1)),
+            control: Semaphore::new(MAX_WAITING),
+            http: Semaphore::new(MAX_WAITING),
+        }
+    }
+}
+
+pub(super) const MAX_WAITING: usize = 4;
+
+/// The error when there are already that many.
+pub(crate) const BUSY: &str = "too many history queries at once, try again";
 
 /// `private`: see [`crate::history::EventJson::new`].
 pub(super) async fn history(
@@ -29,6 +55,12 @@ pub(super) async fn history(
     request: &HistoryRequest,
     private: bool,
 ) -> Result<serde_json::Value, String> {
+    let queries = if private {
+        &ctx.queries.control
+    } else {
+        &ctx.queries.http
+    };
+    let _place = queries.try_acquire().map_err(|_| BUSY)?;
     let now = Timestamp::now();
     let time = |text: &Option<String>| {
         text.as_deref()
@@ -53,12 +85,20 @@ pub(super) async fn history(
         private,
         started: ctx.started,
     };
-    let _one_at_a_time = QUERY.acquire().await.map_err(|err| err.to_string())?;
-    let (log, disk) = (ctx.log.clone(), ctx.disk.clone());
-    let past = tokio::task::spawn_blocking(move || past(&log, disk.as_ref(), &query))
+    let turn = ctx
+        .queries
+        .turn
+        .clone()
+        .acquire_owned()
         .await
-        .map_err(|err| err.to_string())?
-        .map_err(|err| format!("reading the saved history: {err}"))?;
+        .map_err(|err| err.to_string())?;
+    let (log, disk) = (ctx.log.clone(), ctx.disk.clone());
+    // The search goes on when the client is gone, so it holds the turn.
+    let search = move || (past(&log, disk.as_ref(), &query), turn);
+    let (past, _turn) = tokio::task::spawn_blocking(search)
+        .await
+        .map_err(|err| err.to_string())?;
+    let past = past.map_err(|err| format!("reading the saved history: {err}"))?;
     json(HistoryReply {
         started: ctx.started,
         now,

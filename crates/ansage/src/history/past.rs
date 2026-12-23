@@ -1,7 +1,14 @@
 //! Past events for `ansage history`: from memory, and from the files of
 //! [`Disk`] what memory no longer has.
 
-use std::{borrow::Cow, collections::VecDeque, fs, io, time::UNIX_EPOCH};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    fs::{self, File},
+    io::{self, Read},
+    path::Path,
+    time::UNIX_EPOCH,
+};
 
 use serde::Deserialize;
 
@@ -134,8 +141,14 @@ fn place_gaps(entries: &mut [Entry]) {
 fn read(disk: &Disk, query: &Query) -> io::Result<(Vec<Entry>, Option<Timestamp>)> {
     let mut parts = Vec::new();
     let mut found = 0;
-    let mut deleted_before = None;
-    for file in disk::files(disk.dir())?.into_iter().rev() {
+    let files = disk::files(disk.dir())?;
+    // The oldest file tells, whether or not the query needs it.
+    let deleted_before = match files.first() {
+        Some(oldest) if !is_first(&oldest.path)? => Some(Timestamp(oldest.created)),
+        _ => None,
+    };
+    let deleted_before = deleted_before.filter(|t| query.filter.since.is_none_or(|s| s < *t));
+    for file in files.into_iter().rev() {
         let written = file.modified.duration_since(UNIX_EPOCH).unwrap_or_default();
         let since = query.filter.since;
         if since.is_some_and(|t| u128::from(t.0) > written.as_millis()) {
@@ -149,15 +162,26 @@ fn read(disk: &Disk, query: &Query) -> io::Result<(Vec<Entry>, Option<Timestamp>
         };
         let part = parse(&bytes, query);
         found += part.events;
-        let asked = since.is_none_or(|t| t.0 < file.created);
-        deleted_before = (!part.first && asked).then_some(Timestamp(file.created));
         parts.push(part.entries);
         if found > query.limit {
-            deleted_before = None;
             break;
         }
     }
     Ok((parts.into_iter().rev().flatten().collect(), deleted_before))
+}
+
+/// Whether there never was an older file than `path`.
+fn is_first(path: &Path) -> io::Result<bool> {
+    let mut start = Vec::new();
+    match File::open(path) {
+        Ok(file) => file.take(1024).read_to_end(&mut start)?,
+        // Deleted since.
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let header = start.split(|b| *b == b'\n').next().unwrap_or_default();
+    // An unreadable line is a gap already.
+    Ok(serde_json::from_slice::<Line>(header).map_or(true, |line| line.first))
 }
 
 /// The newest entries of a file.
@@ -165,8 +189,6 @@ struct Part {
     entries: Vec<Entry>,
     /// How many are not a start.
     events: usize,
-    /// There never was an older file.
-    first: bool,
 }
 
 /// Something found in a file; events are parsed once it is clear that they
@@ -240,18 +262,13 @@ fn parse(bytes: &[u8], query: &Query) -> Part {
         events: 0,
         limit: query.limit,
     };
-    let mut first = false;
     let mut current = false;
     // Time and number of the last event.
     let (mut last, mut last_seq) = (0, 0);
-    // Lines that a crash cut short, or that a newer ansage wrote.
+    // Lines that a crash cut short, or that a newer ansage wrote. They can
+    // have been anything, so every query shows them.
     let mut unreadable = 0;
-    let gap = |missing, routes, before: Option<u64>, last: u64| {
-        let wanted = if routes {
-            query.filter.wants_routes()
-        } else {
-            query.filter.wants_events()
-        };
+    let gap = |missing, routes, wanted: bool, before: Option<u64>, last: u64| {
         let since = query.filter.since.zip(before).is_none_or(|(s, b)| b >= s.0);
         let until = query.filter.until.is_none_or(|u| last <= u.0);
         (wanted && since && until).then(|| {
@@ -273,12 +290,11 @@ fn parse(bytes: &[u8], query: &Query) -> Part {
         };
         if unreadable > 0 {
             let before = line.at.or(line.started).or(line.before);
-            if let Some(gap) = gap(std::mem::take(&mut unreadable), false, before, last) {
+            if let Some(gap) = gap(std::mem::take(&mut unreadable), false, true, before, last) {
                 newest.push(What::Item(gap), current, last_seq + 1);
             }
         }
         if let Some(started) = line.started {
-            first |= line.first;
             current = started == query.started.0;
             (last, last_seq) = (started, 0);
             if !line.continued && query.wants_time(started) {
@@ -287,7 +303,12 @@ fn parse(bytes: &[u8], query: &Query) -> Part {
                 newest.push(What::Item(start), current, 0);
             }
         } else if let Some(missing) = line.gap {
-            if let Some(gap) = gap(missing, line.routes, line.before, last) {
+            let wanted = if line.routes {
+                query.filter.wants_routes()
+            } else {
+                query.filter.wants_events()
+            };
+            if let Some(gap) = gap(missing, line.routes, wanted, line.before, last) {
                 newest.push(What::Item(gap), current, last_seq + 1);
             }
         } else if let (Some(seq), Some(at), Some(kind)) = (line.seq, line.at, line.kind) {
@@ -298,7 +319,7 @@ fn parse(bytes: &[u8], query: &Query) -> Part {
         }
     }
     if let Some(gap) = (unreadable > 0)
-        .then(|| gap(unreadable, false, None, last))
+        .then(|| gap(unreadable, false, true, None, last))
         .flatten()
     {
         newest.push(What::Item(gap), current, last_seq + 1);
@@ -327,7 +348,6 @@ fn parse(bytes: &[u8], query: &Query) -> Part {
     Part {
         entries: entries.collect(),
         events: newest.events,
-        first,
     }
 }
 

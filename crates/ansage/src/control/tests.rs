@@ -70,6 +70,7 @@ fn context() -> (Arc<Context>, mpsc::Sender<RibMsg>, Vec<status::Reporter>) {
     }
     let ctx = Arc::new(Context {
         log,
+        queries: Default::default(),
         disk: None,
         fib: None,
         asn: 64500,
@@ -917,6 +918,48 @@ async fn http_streams_history_only_on_request() {
     assert!(seen[0].contains("event: peer") && !seen[0].contains("event: history"));
     assert_eq!(seen[1].matches("event: history").count(), 2, "{}", seen[1]);
     assert!(seen[1].contains("maintenance") && !seen[1].contains("\"user\""));
+    shutdown.send(true).unwrap();
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn history_queries_leave_connections_for_commands() {
+    let (ctx, _rib, _reporters) = context();
+    let path = socket_path("history-flood");
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let listener = bind(&path).unwrap();
+    let task = tokio::spawn(run(listener, path.clone(), ctx.clone(), shutdown_rx));
+    let mut clients = Vec::new();
+    for _ in 0..MAX_CONNECTIONS - 1 {
+        clients.push(Client::connect(&path).await);
+    }
+    // Nobody gets a turn until this is dropped.
+    let turn = ctx.queries.turn.acquire().await.unwrap();
+    let ask = clients
+        .into_iter()
+        .map(|mut client| tokio::spawn(async move { client.send(r#"{"cmd":"history"}"#).await }));
+    let asked: Vec<_> = ask.collect();
+    let mut operator = Client::connect(&path).await;
+    let reply = operator
+        .send(r#"{"cmd":"withdraw","prefixes":["192.0.2.0/24"]}"#)
+        .await;
+    assert!(reply["ok"].is_object(), "{reply}");
+    // All but a few were told to try again, without waiting for a turn.
+    let refused =
+        |asked: &[tokio::task::JoinHandle<Value>]| asked.iter().filter(|a| a.is_finished()).count();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while refused(&asked) < MAX_CONNECTIONS - 1 - events::MAX_WAITING
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(turn);
+    let mut busy = 0;
+    for task in asked {
+        let reply = task.await.unwrap();
+        busy += usize::from(reply["error"] == events::BUSY);
+    }
+    assert!(busy >= MAX_CONNECTIONS - 1 - events::MAX_WAITING, "{busy}");
     shutdown.send(true).unwrap();
     task.await.unwrap();
 }

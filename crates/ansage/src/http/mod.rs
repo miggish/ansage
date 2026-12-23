@@ -24,7 +24,10 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
-use crate::control::{self, Context, events::watch_filter};
+use crate::control::{
+    self, Context,
+    events::{BUSY, watch_filter},
+};
 use api::{ApiError, api_request, stream_request};
 use events::events;
 
@@ -157,6 +160,7 @@ pub(crate) async fn route(
         {
             Some(Ok(request)) => match control::answer(ctx, request).await {
                 Ok(value) => ("200 OK", JSON, json_line(&value)),
+                Err(err) if err == BUSY => ("503 Service Unavailable", JSON, error_json(&err)),
                 Err(err) => ("400 Bad Request", JSON, error_json(&err)),
             },
             Some(Err(ApiError::Bad(err))) => ("400 Bad Request", JSON, error_json(&err)),

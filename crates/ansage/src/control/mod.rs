@@ -67,6 +67,7 @@ pub struct Context {
     pub peers: Arc<RwLock<Vec<PeerHandle>>>,
     pub rib: mpsc::WeakSender<RibMsg>,
     pub log: Log,
+    pub queries: events::Queries,
     /// Saves events to files; None: nowhere to save them.
     pub disk: Option<Disk>,
     /// The FIB thread, with `[kernel]`.

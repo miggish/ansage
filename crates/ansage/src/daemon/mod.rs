@@ -194,6 +194,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         // Weak: the RIB must still stop once the daemon is gone.
         rib: daemon.rib.downgrade(),
         log: daemon.log.clone(),
+        queries: Default::default(),
         disk: disk.clone(),
         fib: daemon.fib.as_ref().map(FibHandle::sender),
         reload: Some(reload_tx),

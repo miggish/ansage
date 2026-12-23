@@ -108,6 +108,8 @@ curl -N 'localhost:9179/api/events?history=1&type=neighbor,withdraw'
 curl -s 'localhost:9179/api/history?prefix=203.0.113.0/24&since=10m' | jq '.events'
 ```
 
+ansage answers one history query at a time. When too many are waiting, it replies 503: try again.
+
 In a browser (ansage sends no CORS headers, so serve the dashboard and `/api/` from the same
 origin, e.g. through a reverse proxy):
 

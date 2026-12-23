@@ -12,7 +12,7 @@ use crate::{peer::status::Timestamp, rib::SourceId};
 pub struct GapJson {
     /// How many.
     pub gap: u64,
-    /// true: events of learned routes. false: all others.
+    /// true: events of learned routes. false: all others, or nobody knows.
     pub routes: bool,
     /// Time of the first event after them.
     pub before: Option<Timestamp>,

@@ -286,6 +286,12 @@ fn unreadable_lines_are_a_gap() {
             "withdraw b"
         ]
     );
+    // They could have been learned routes.
+    let mut query = run.query();
+    query.filter.kinds = vec![Kind::Learned];
+    let (items, _) = run.ask(&query);
+    let seen: Vec<String> = items.iter().map(short).collect();
+    assert_eq!(seen, ["start 1000", "gap 3 false", "start 2000"]);
 }
 
 #[test]
@@ -395,4 +401,26 @@ fn a_saved_gap_within_the_millisecond_of_since_is_shown() {
     let (items, _) = run.ask(&query);
     let seen: Vec<String> = items.iter().map(short).collect();
     assert_eq!(seen, ["gap 7 false", "withdraw -", "start 9000"]);
+}
+
+#[test]
+fn a_file_the_query_does_not_need_is_not_a_deleted_one() {
+    let dir = Dir::new("skipped");
+    let old = dir.0.join("history-1000.jsonl");
+    fs::write(&old, "{\"started\":1000,\"first\":true}\n").unwrap();
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(2000);
+    let file = fs::File::options().append(true).open(&old).unwrap();
+    file.set_modified(written).unwrap();
+    fs::write(dir.0.join("history-9000.jsonl"), "{\"started\":9000}\n").unwrap();
+    // Files as old as this would be deleted at once.
+    let keep = History {
+        max_days: u32::MAX,
+        ..SAVE
+    };
+    let run = Run::new(&dir, keep, 9000, "10.0.0.1:179");
+    let mut query = run.query();
+    query.filter.since = Some(Timestamp(5000));
+    assert_eq!(run.deleted_before(&query), None);
+    fs::remove_file(&old).unwrap();
+    assert_eq!(run.deleted_before(&query), Some(Timestamp(9000)));
 }

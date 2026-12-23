@@ -195,7 +195,8 @@ With `--json`, `watch` prints one event per line, without the first line. `histo
 object with `events`, `more` (older events were left out), `deleted_before` (saved events from
 before this time were deleted, else null), `started` and `now`. An entry has
 `seq` (counts up from 1 at every start), `at` (unix milliseconds), `type` and the fields that
-apply. A gap is `{"gap":48210,"routes":true,"before":1797948202000}`, the start of ansage
+apply. Lines in the files that ansage cannot
+read count as a gap in every query. A gap is `{"gap":48210,"routes":true,"before":1797948202000}`, the start of ansage
 `{"started":1797948602000}`. `seq` and `neighbor_id` only mean something within one run, so
 events from earlier runs have no `neighbor_id`.
 
