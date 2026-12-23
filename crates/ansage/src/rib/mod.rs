@@ -30,7 +30,10 @@ pub mod table;
 mod trace;
 
 pub use export::encode_batch;
-pub use impact::{Impact, NeighborChange, Run as ImpactRun, Target, TargetNeighbor};
+pub use impact::{
+    ChangedMeanwhile, ImpactWarning, NeighborChange, NeighborImpact, OwnImpact, RouteDiff,
+    Run as ImpactRun, Target, TargetNeighbor,
+};
 pub use msg::{
     ExportBatch, PeerMsg, PeerRibStatus, PeerSettings, PeerUp, PrefixReload, Query, RibConfig,
     RibMsg, RibSummary, RouteInfo, RoutePage, Stats,
@@ -166,7 +169,7 @@ pub struct Rib {
     /// withdrawn anycast prefix must not be routed to another site).
     protected: HashSet<Prefix>,
     /// Since the start.
-    changes: impact::Meanwhile,
+    changes: impact::ChangedMeanwhile,
 }
 
 fn family_index(afi: Afi) -> usize {
@@ -190,7 +193,7 @@ impl Rib {
             log: Log::new(0, 0),
             unreachable: HashSet::new(),
             protected: HashSet::new(),
-            changes: impact::Meanwhile::default(),
+            changes: impact::ChangedMeanwhile::default(),
         };
         // Kept in the config for summaries; a handful of prefixes.
         for prefix in rib.config.announce.clone() {

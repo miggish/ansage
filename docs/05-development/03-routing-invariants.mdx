@@ -26,6 +26,15 @@ must leave others free to make progress. When the same prefix changes
 several times between batches, check the final advertised state against
 the current export policy and the last advertisement.
 
+## Previews
+
+A reload preview must call a result certain only if it holds for every route
+a neighbor may send. A route from the changed neighbor that is not stored, or
+one whose original attributes a filter rule changed, can displace a known best
+route. If you add a filter condition, a filter action or a step to best path
+selection, extend `policy/compare.rs` and the random filters in
+`rib/impact_tests.rs`.
+
 ## Restart
 
 A qualifying disconnect can leave stale routes in the RIB. Test both a

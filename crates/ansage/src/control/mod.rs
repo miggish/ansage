@@ -36,6 +36,7 @@ use tokio::{
 use tracing::{debug, warn};
 
 use crate::{
+    daemon::Plan,
     fib::FibMsg,
     history::{Disk, Log},
     peer::status::{PeerHandle, Timestamp},
@@ -86,9 +87,8 @@ pub struct Context {
 pub enum ReloadAction {
     Status(Option<Box<crate::config::Config>>),
     Preview,
-    /// The plan with its ID; what the RIB needs to compute the impact goes
-    /// to the sender.
-    Impact(oneshot::Sender<Target>),
+    /// Like `Preview`, and what computing the impact needs, to the sender.
+    Impact(oneshot::Sender<PlannedReload>),
     Apply {
         /// Only if this is still the ID of the running and the new config.
         expect: Option<String>,
@@ -99,6 +99,13 @@ pub enum ReloadAction {
     },
     Confirm,
     Rollback,
+}
+
+pub struct PlannedReload {
+    /// For [`ReloadAction::Apply`].
+    pub id: String,
+    pub plan: Plan,
+    pub target: Target,
 }
 
 pub struct ReloadRequest {

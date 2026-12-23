@@ -303,7 +303,7 @@ The report includes `healthy`, `issues`, `peers`, `disabled`, `rib` and
 the report lists issues and 1 means the request failed. The check cannot
 confirm remote reachability or detect external edits to the kernel table.
 
-### `ansage reload [--dry-run | --confirm-within SECONDS] [--json]`
+### `ansage reload [--dry-run | --confirm-within SECONDS] [--expect ID] [--json]`
 
 With `--dry-run`, validate and display the plan without applying it.
 The JSON plan lists `added`, `removed`, `updated` and `restarted` neighbors,
@@ -324,6 +324,38 @@ Neighbors whose `import`, `export`, `default_route` or filters changed are liste
 With `--confirm-within 120s`, the daemon starts a confirmation timer after
 applying the changes. Use positive whole seconds. An empty plan is refused.
 The JSON plan includes `confirm_within_seconds`.
+
+With `--expect ID`, the daemon reloads only if the running config and the file are still those of the
+[preview](#ansage-reload---impact---json) with this ID. Otherwise nothing changes and the exit status is 1.
+
+### `ansage reload --impact [--json]`
+
+Compute what the reload would change for each neighbor, your own prefixes and the kernel, without
+applying it. `--dry-run --impact` is the same. See
+[See the impact first](/docs/guides/reload#see-the-impact-first) for how to read it. Exit status 0
+means no warnings, 2 means there are warnings and 1 means the request failed. One preview runs at a
+time.
+
+| JSON field | |
+| --- | --- |
+| `id` | for `ansage reload --expect` |
+| `now` | when the preview began, in milliseconds since 1970 |
+| `plan` | what `ansage reload --dry-run --json` prints |
+| `neighbors` | one entry per neighbor, removed ones last, see below |
+| `own` | each own prefix: `announced_now`, `announced_after`, and who gets it in `neighbors_now` and `neighbors_after` |
+| `kernel` | as `sends` below, for the routes in the kernel; null without `[kernel]` |
+| `warnings` | `kind` (`more_routes`, `no_routes`, `own_prefix_unreachable`, `session_restart` or `unknown_routes`), `text`, and the `neighbor` or `prefix` |
+| `meanwhile` | best `routes` and `sessions` that changed while the preview was computed |
+
+| Field of a neighbor | |
+| --- | --- |
+| `address` | with the port |
+| `change` | `none`, `updated`, `restarted`, `added` or `removed` |
+| `session` | `up`, `down` or `new` |
+| `restarts` | the session goes down and comes back |
+| `sends` | `now`, `after` (certain) and `uncertain` routes; `new`, `withdrawn` and `changed`, each with a `count` and up to five `examples` |
+| `receives` | `now`, `after` (certain) and `uncertain` routes; `may_send_more` |
+| `more_from` | neighbors that may send new routes which this one could receive |
 
 ### `ansage reload --status [--json]`
 

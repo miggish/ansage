@@ -10,7 +10,7 @@ use ansage_bgp::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    impact::{NeighborImpact, Run},
+    impact::{Impact, NeighborImpact, Run},
     *,
 };
 use crate::{
@@ -192,7 +192,7 @@ fn kinds(impact: &Impact) -> Vec<&'static str> {
     impact.warnings.iter().map(|w| w.kind).collect()
 }
 
-fn listed(list: &impact::Listed) -> Vec<String> {
+fn listed(list: &impact::PrefixList) -> Vec<String> {
     list.examples.iter().map(ToString::to_string).collect()
 }
 
@@ -390,7 +390,7 @@ fn changes_during_the_preview_are_counted() {
     let neighbors = || target(vec![neighbor(1, NeighborChange::None, peers[0].1.clone())]);
     assert_eq!(
         preview(&mut rib, neighbors()).meanwhile,
-        impact::Meanwhile::default()
+        impact::ChangedMeanwhile::default()
     );
     for i in 0..20_000u32 {
         let prefix = Prefix4::new(Ipv4Addr::from(0x0a00_0000 + (i << 8)), 24).unwrap();
@@ -562,7 +562,7 @@ fn assert_true(
     let context = format!("seed {seed}: {said:#?}\nnow {now:#?}\nthen {then:#?}");
     let sends = &said.sends;
     assert_eq!(sends.now, now.len(), "{context}");
-    let is = |list: &impact::Listed, test: &dyn Fn(&Prefix) -> bool| {
+    let is = |list: &impact::PrefixList, test: &dyn Fn(&Prefix) -> bool| {
         assert!(list.examples.iter().all(test), "{context}");
     };
     is(&sends.new, &|p| {

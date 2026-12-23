@@ -160,3 +160,95 @@ action = "accept"'
         fail "srv-c keeps $(ansage_received srv-c 10.201.0.3) routes from r2, expected only 10.201.2.0/24"
     [ "$(ansage_peer srv-c 10.201.0.3 .counters.established)" = 1 ] || fail "r2's session was reset"
 }
+
+# What the preview in $1 says about r2, as "NOW AFTER UNCERTAIN".
+p6_r2() { jq -r '.neighbors[] | select(.address == "10.201.0.3:179") | .sends | "\(.now) \(.after) \(.uncertain)"' <<<"$1"; }
+
+scenario P6 default - "reload --impact: r2 receives what the preview said, unknown routes are marked, --expect refuses a changed file"
+scn_P6() {
+    allow_flap srv-c
+    trap p_restore EXIT
+    p_bird_role customer
+    p_transit
+    srv_c_use gen-p.toml
+    wait_until 15 bird_established r2 srv_c || fail "no session with r2"
+    wait_until 15 frr_established r1 10.201.0.10 || fail "no session with r1"
+    wait_until 10 eval 'p_r2_from_c | matches -x 10.201.1.0/24' || fail "r2 did not get 10.201.1.0/24"
+    # Withdrawn by hand: the file still has it, the reload leaves it withdrawn.
+    on srv-c ansage withdraw 198.51.100.0/24 >/dev/null || fail "withdraw failed"
+    wait_until 10 eval '! p_r2_from_c | matches -x 198.51.100.0/24' || fail "r2 keeps the withdrawn prefix"
+    sleep 1
+
+    # 1. An export filter: everything is known.
+    local out id before after now then uncertain rc=0
+    before=$(p_r2_from_c)
+    p_transit '[[filter.to-r2.rule]]
+prefixes = ["10.201.1.0/24"]
+action = "reject"
+[[filter.to-r2.rule]]
+action = "accept"'
+    out=$(on srv-c ansage reload --impact --json) || rc=$?
+    [ "$rc" = 0 ] || [ "$rc" = 2 ] || fail "preview failed ($rc): $out"
+    log "$(on srv-c ansage reload --impact)"
+    read -r now then uncertain <<<"$(p6_r2 "$out")"
+    [ "$now" = "$(wc -l <<<"$before")" ] || fail "preview: r2 has $now routes now, r2 says: $before"
+    [ "$uncertain" = 0 ] || fail "uncertain without an import change: $out"
+    jq -e '.neighbors[] | select(.address == "10.201.0.3:179") |
+        .sends.withdrawn == {count: 1, examples: ["10.201.1.0/24"]} and .sends.new.count == 0 and .more_from == []' \
+        <<<"$out" >/dev/null || fail "unexpected preview: $out"
+    jq -e '[.own[].prefix] | index("198.51.100.0/24") == null' <<<"$out" >/dev/null ||
+        fail "the preview brings back a withdrawn prefix: $out"
+    sleep 1
+    [ "$(p_r2_from_c)" = "$before" ] || fail "the preview changed something"
+
+    # 2. --expect refuses another file, then applies the previewed one.
+    id=$(jq -r .id <<<"$out")
+    p_transit
+    out=$(on srv-c ansage reload --expect "$id" 2>&1) && fail "reloaded another file: $out"
+    grep -q 'not reloaded' <<<"$out" || fail "unclear refusal: $out"
+    p_transit '[[filter.to-r2.rule]]
+prefixes = ["10.201.1.0/24"]
+action = "reject"
+[[filter.to-r2.rule]]
+action = "accept"'
+    out=$(on srv-c ansage reload --expect "$id") || fail "reload of the previewed file failed: $out"
+    wait_until 10 eval '! p_r2_from_c | matches -x 10.201.1.0/24' || fail "r2 still has 10.201.1.0/24"
+    sleep 1
+    after=$(p_r2_from_c)
+    [ "$then" = "$(wc -l <<<"$after")" ] || fail "preview: $then routes, r2 has: $after"
+
+    # 3. An import filter that lets more in: only a lower bound is known.
+    p6_import() {
+        srv_c_conf p r1_import="$1" r1_extra='role = "provider"' \
+            r2_extra='role = "customer"
+export = "to-r2"' \
+            extra='[filter.to-r2]
+[[filter.to-r2.rule]]
+action = "accept"
+[filter.from-r1]
+[[filter.from-r1.rule]]
+prefixes = ["10.201.1.0/24"]
+action = "accept"'
+    }
+    p6_import from-r1
+    out=$(on srv-c ansage reload) || fail "reload failed: $out"
+    wait_until 10 eval '[ "$(ansage_received srv-c 10.201.0.2)" = "1 0" ]' ||
+        fail "srv-c keeps $(ansage_received srv-c 10.201.0.2) routes from r1"
+    wait_until 10 eval 'p_r2_from_c | matches -x 10.201.1.0/24' || fail "r2 did not get 10.201.1.0/24 back"
+    sleep 1
+    p6_import all
+    rc=0
+    out=$(on srv-c ansage reload --impact --json) || rc=$?
+    [ "$rc" = 2 ] || fail "no warning ($rc): $out"
+    jq -e '(.neighbors[] | select(.address == "10.201.0.3:179") | .more_from) == ["10.201.0.2:179"]
+        and ([.warnings[].kind] | index("unknown_routes") != null)' <<<"$out" >/dev/null || fail "unexpected preview: $out"
+    read -r now then uncertain <<<"$(p6_r2 "$out")"
+    # Exit status 2, like above.
+    { on srv-c ansage reload --impact || true; } | matches 'could receive them: 10.201.0.3:179' || fail "no warning in the text"
+    on srv-c ansage reload --expect "$(jq -r .id <<<"$out")" >/dev/null || fail "reload failed"
+    wait_until 10 eval '[ "$(p_r2_from_c | wc -l)" -gt "$now" ]' || fail "r2 got nothing more"
+    sleep 1
+    after=$(p_r2_from_c)
+    [ "$then" -le "$(wc -l <<<"$after")" ] || fail "preview: at least $then routes, r2 has: $after"
+    info "at least $then (and $uncertain uncertain), $(wc -l <<<"$after") in reality"
+}

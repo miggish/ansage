@@ -5,7 +5,7 @@ use std::{net::SocketAddr, time::Duration};
 
 use crate::{
     config::{Config, Kernel, Neighbor},
-    control::ReloadAction,
+    control::{PlannedReload, ReloadAction},
 };
 use ansage_bgp::wire::{Notification, Prefix, cease_subcode, error_code};
 use bytes::Bytes;
@@ -404,11 +404,12 @@ impl Reloads {
         match action {
             ReloadAction::Status(disk) => Ok(self.status(daemon, disk.as_deref())),
             ReloadAction::Preview => Ok(json!(daemon.prepare_reload()?.1)),
-            ReloadAction::Impact(target) => {
+            ReloadAction::Impact(sender) => {
                 let (new, plan) = daemon.prepare_reload()?;
                 let id = self.ids.id(&daemon.config, &new)?;
-                let _ = target.send(daemon.target(&new, &plan));
-                Ok(json!({"id": id, "plan": plan}))
+                let target = daemon.target(&new, &plan);
+                let _ = sender.send(PlannedReload { id, plan, target });
+                Ok(Value::Null)
             }
             ReloadAction::Confirm => {
                 let pending = self
@@ -658,16 +659,16 @@ asn=64502",
             std::fs::write(&daemon.path, format!("drain_time={drain}\n{base}")).unwrap();
         };
         write(&daemon, 5);
-        let (tx, mut target) = oneshot::channel();
-        let reply = reloads
+        let (tx, mut planned) = oneshot::channel();
+        reloads
             .dispatch(&mut daemon, ReloadAction::Impact(tx))
             .await
             .unwrap();
-        assert_eq!(reply["plan"]["drain_time"], 5);
-        let target = target.try_recv().unwrap();
+        let PlannedReload { id, plan, target } = planned.try_recv().unwrap();
+        assert_eq!(plan.drain_time, Some(5));
         let peers = target.neighbors.iter().map(|n| (n.peer, n.disabled));
         assert_eq!(peers.collect::<Vec<_>>(), [(1, true), (2, true)]);
-        let expect = Some(reply["id"].as_str().unwrap().to_string());
+        let expect = Some(id);
 
         let apply = || ReloadAction::Apply {
             expect: expect.clone(),

@@ -12,6 +12,19 @@ The control command for a preview is `reload_preview`. A separate command
 keeps an older daemon from ignoring an unfamiliar flag and applying changes.
 Never send `reload` to request a preview.
 
+`reload_impact` adds what the plan changes. The daemon turns the new config
+into the neighbors and prefixes `Daemon::apply` would leave behind, and the
+RIB runs the ordinary export decision for them against its tables. The work
+is split into steps of 2 ms, and the RIB handles its messages in between. The
+state travels with each step's request, so the RIB keeps nothing for a preview.
+
+The tables lack what import filters rejected or changed. `policy/compare.rs`
+decides what can be told from a stored route, and answers "unknown" where it
+cannot. A test applies random reloads and compares them with their previews.
+
+The ID of a preview is an HMAC of both configs, keyed with a secret of the
+process, because configs can hold passwords.
+
 ## Diagnostics use existing snapshots
 
 The control socket answers `doctor` from peer watches, the routing task's

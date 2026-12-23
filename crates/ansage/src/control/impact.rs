@@ -3,7 +3,7 @@
 use tokio::{sync::oneshot, time::Instant};
 
 use super::{
-    Context, ReloadAction,
+    Context, PlannedReload, ReloadAction,
     answer::{ask, reload},
     json,
     proto::ImpactReply,
@@ -19,9 +19,7 @@ pub(super) async fn impact(ctx: &Context) -> Result<serde_json::Value, String> {
         .try_acquire()
         .map_err(|_| "another preview is running, try again when it is done")?;
     let now = Timestamp::now();
-    let (tx, target) = oneshot::channel();
-    let mut plan = reload(ctx, ReloadAction::Impact(tx)).await?;
-    let target = target.await.map_err(|_| "the preview was aborted")?;
+    let PlannedReload { id, plan, target } = planned(ctx).await?;
     let mut run = Box::new(ImpactRun::new(target));
     let impact = loop {
         let started = Instant::now();
@@ -33,15 +31,23 @@ pub(super) async fn impact(ctx: &Context) -> Result<serde_json::Value, String> {
         tokio::time::sleep(started.elapsed()).await;
     };
     // The steps mix two configs if one was applied between them.
-    let (tx, _) = oneshot::channel();
-    let after = reload(ctx, ReloadAction::Impact(tx)).await?;
-    if after["id"] != plan["id"] {
+    if planned(ctx).await?.id != id {
         return Err("the configuration changed during the preview, try again".into());
     }
     json(ImpactReply {
-        id: plan["id"].as_str().unwrap_or_default().into(),
+        id,
         now,
-        plan: plan["plan"].take(),
-        impact,
+        plan,
+        neighbors: impact.neighbors,
+        own: impact.own,
+        kernel: impact.kernel,
+        warnings: impact.warnings,
+        meanwhile: impact.meanwhile,
     })
+}
+
+async fn planned(ctx: &Context) -> Result<PlannedReload, String> {
+    let (tx, rx) = oneshot::channel();
+    reload(ctx, ReloadAction::Impact(tx)).await?;
+    rx.await.map_err(|_| "the preview was aborted".into())
 }

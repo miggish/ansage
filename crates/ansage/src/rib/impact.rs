@@ -85,20 +85,21 @@ pub struct TargetNeighbor {
     pub extended_next_hop: bool,
 }
 
-#[derive(Debug, Serialize)]
+/// The parts of the reply (`control::proto::ImpactReply`) that the RIB knows.
+#[derive(Debug)]
 pub struct Impact {
     pub neighbors: Vec<NeighborImpact>,
     /// Our own prefixes, before or after the reload.
     pub own: Vec<OwnImpact>,
     /// None: ansage installs no routes.
-    pub kernel: Option<Diff>,
-    pub warnings: Vec<Warning>,
-    pub meanwhile: Meanwhile,
+    pub kernel: Option<RouteDiff>,
+    pub warnings: Vec<ImpactWarning>,
+    pub meanwhile: ChangedMeanwhile,
 }
 
 /// What happened while the preview was computed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct Meanwhile {
+pub struct ChangedMeanwhile {
     /// Changes of best routes.
     pub routes: u64,
     /// Sessions that came up or went down.
@@ -115,9 +116,9 @@ pub struct NeighborImpact {
     /// The session goes down and comes back.
     pub restarts: bool,
     /// What we send to it.
-    pub sends: Diff,
+    pub sends: RouteDiff,
     /// What we use of the routes it sends.
-    pub receives: Received,
+    pub receives: RoutesReceived,
     /// Neighbors that may send more routes, which this one could receive.
     pub more_from: Vec<SocketAddr>,
 }
@@ -125,20 +126,20 @@ pub struct NeighborImpact {
 /// Routes now and after the reload. A route that depends on something
 /// unknown is only in `uncertain`.
 #[derive(Debug, Default, Serialize)]
-pub struct Diff {
+pub struct RouteDiff {
     pub now: usize,
     /// Guaranteed with the routes known now.
     pub after: usize,
     pub uncertain: usize,
-    pub new: Listed,
-    pub withdrawn: Listed,
+    pub new: PrefixList,
+    pub withdrawn: PrefixList,
     /// Sent before and after, with other attributes (or to the kernel: with
     /// another next hop).
-    pub changed: Listed,
+    pub changed: PrefixList,
 }
 
 #[derive(Debug, Default, Serialize)]
-pub struct Listed {
+pub struct PrefixList {
     pub count: usize,
     #[serde(serialize_with = "as_strings")]
     pub examples: BTreeSet<Prefix>,
@@ -149,7 +150,7 @@ fn as_strings<S: serde::Serializer>(prefixes: &BTreeSet<Prefix>, s: S) -> Result
 }
 
 #[derive(Debug, Default, Serialize)]
-pub struct Received {
+pub struct RoutesReceived {
     pub now: usize,
     pub after: usize,
     /// Stored now; the new filter may reject it.
@@ -169,7 +170,7 @@ pub struct OwnImpact {
 }
 
 #[derive(Debug, Serialize)]
-pub struct Warning {
+pub struct ImpactWarning {
     /// "more_routes", "no_routes", "own_prefix_unreachable",
     /// "session_restart" or "unknown_routes".
     pub kind: &'static str,
@@ -180,7 +181,7 @@ pub struct Warning {
     pub text: String,
 }
 
-impl Listed {
+impl PrefixList {
     fn add(&mut self, prefix: Prefix) {
         self.count += 1;
         if self.examples.len() == EXAMPLES {
@@ -193,7 +194,7 @@ impl Listed {
     }
 }
 
-impl Diff {
+impl RouteDiff {
     /// `after` None: uncertain.
     fn add<T: PartialEq>(&mut self, prefix: Prefix, now: Option<T>, after: Option<Option<T>>) {
         self.now += usize::from(now.is_some());
@@ -218,11 +219,11 @@ pub struct Run {
     /// None before the first step.
     prefixes: Option<Vec<Prefix>>,
     next: usize,
-    before: Meanwhile,
-    sends: Vec<Diff>,
-    receives: Vec<Received>,
+    before: ChangedMeanwhile,
+    sends: Vec<RouteDiff>,
+    receives: Vec<RoutesReceived>,
     own: BTreeMap<Prefix, OwnImpact>,
-    kernel: Diff,
+    kernel: RouteDiff,
     result: Option<Impact>,
 }
 
@@ -233,11 +234,11 @@ impl Run {
             target,
             prefixes: None,
             next: 0,
-            before: Meanwhile::default(),
-            sends: (0..count).map(|_| Diff::default()).collect(),
-            receives: (0..count).map(|_| Received::default()).collect(),
+            before: ChangedMeanwhile::default(),
+            sends: (0..count).map(|_| RouteDiff::default()).collect(),
+            receives: (0..count).map(|_| RoutesReceived::default()).collect(),
             own: BTreeMap::new(),
-            kernel: Diff::default(),
+            kernel: RouteDiff::default(),
             result: None,
         }
     }
@@ -704,7 +705,7 @@ impl Rib {
                 },
                 restarts: n.restarts,
                 sends,
-                receives: Received {
+                receives: RoutesReceived {
                     may_send_more: !n.more.is_empty(),
                     ..receives
                 },
@@ -721,7 +722,7 @@ impl Rib {
             neighbors,
             own,
             kernel: self.fib.is_some().then(|| std::mem::take(&mut run.kernel)),
-            meanwhile: Meanwhile {
+            meanwhile: ChangedMeanwhile {
                 routes: self.changes.routes - run.before.routes,
                 sessions: self.changes.sessions - run.before.sessions,
             },
@@ -729,8 +730,8 @@ impl Rib {
     }
 }
 
-fn warnings(neighbors: &[NeighborImpact], own: &[OwnImpact]) -> Vec<Warning> {
-    let about = |kind, neighbor: &NeighborImpact, text| Warning {
+fn warnings(neighbors: &[NeighborImpact], own: &[OwnImpact]) -> Vec<ImpactWarning> {
+    let about = |kind, neighbor: &NeighborImpact, text| ImpactWarning {
         kind,
         neighbor: Some(neighbor.address),
         prefix: None,
@@ -746,7 +747,7 @@ fn warnings(neighbors: &[NeighborImpact], own: &[OwnImpact]) -> Vec<Warning> {
     }
     for prefix in own {
         if !prefix.neighbors_now.is_empty() && prefix.neighbors_after.is_empty() {
-            out.push(Warning {
+            out.push(ImpactWarning {
                 kind: "own_prefix_unreachable",
                 neighbor: None,
                 prefix: Some(prefix.prefix.clone()),
@@ -755,7 +756,7 @@ fn warnings(neighbors: &[NeighborImpact], own: &[OwnImpact]) -> Vec<Warning> {
         }
     }
     for n in neighbors {
-        let Diff {
+        let RouteDiff {
             now,
             after,
             uncertain,

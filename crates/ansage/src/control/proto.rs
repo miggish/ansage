@@ -53,9 +53,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{Community, LargeCommunityValue, NeighborRole},
+    daemon::Plan,
     history::{ItemJson, Kind},
     peer::status::{CounterSnapshot, NeighborInfo, PeerStatus, Timestamp},
-    rib::{Impact, LOCAL, PeerRibStatus, RouteInfo, SourceId, Stats, TestQuery, TestRoute, Trace},
+    rib::{
+        ChangedMeanwhile, ImpactWarning, LOCAL, NeighborImpact, OwnImpact, PeerRibStatus,
+        RouteDiff, RouteInfo, SourceId, Stats, TestQuery, TestRoute, Trace,
+    },
 };
 
 /// Protocol version spoken by this build.
@@ -574,9 +578,14 @@ pub struct ImpactReply {
     pub id: String,
     pub now: Timestamp,
     /// What `reload_preview` answers.
-    pub plan: serde_json::Value,
-    #[serde(flatten)]
-    pub impact: Impact,
+    pub plan: Plan,
+    pub neighbors: Vec<NeighborImpact>,
+    /// Our own prefixes, before or after the reload.
+    pub own: Vec<OwnImpact>,
+    /// None: ansage installs no routes.
+    pub kernel: Option<RouteDiff>,
+    pub warnings: Vec<ImpactWarning>,
+    pub meanwhile: ChangedMeanwhile,
 }
 
 /// A safe subset of the daemon configuration, excluding authentication
