@@ -252,3 +252,33 @@ action = "accept"'
     [ "$then" -le "$(wc -l <<<"$after")" ] || fail "preview: at least $then routes, r2 has: $after"
     info "at least $then (and $uncertain uncertain), $(wc -l <<<"$after") in reality"
 }
+
+scenario P7 default - "doctor hints: rejected routes, routes never passed on, a missing next hop; healthy stays true"
+scn_P7() {
+    allow_flap srv-c
+    trap p_restore EXIT
+    p_bird_role customer
+    # r1 has no role, its routes would match r2's export filter. r2's own
+    # routes are all rejected. No IPv6 next hop towards r2.
+    srv_c_conf p7 r2_import=nothing r2_nh6= r2_extra='role = "customer"
+export = "to-r2"' \
+        extra='[[filter.to-r2.rule]]
+action = "accept"
+[[filter.nothing.rule]]
+action = "reject"'
+    srv_c_use gen-p7.toml
+    wait_until 15 bird_established r2 srv_c || fail "no session with r2"
+    wait_until 15 frr_established r1 10.201.0.10 || fail "no session with r1"
+    local out want='["10.201.0.2:179 source_without_role","10.201.0.3:179 no_next_hop","10.201.0.3:179 no_routes_accepted"]'
+    p7_hints() { on srv-c ansage doctor --json | jq -c '[.hints[] | "\(.neighbor) \(.id)"] | sort'; }
+    wait_until 10 eval '[ "$(p7_hints)" = "$want" ]' || fail "hints: $(p7_hints)"
+    wait_until 10 on srv-c ansage doctor || fail "hints made doctor fail"
+    out=$(on srv-c ansage doctor)
+    log "$out"
+    grep -q '10.201.0.3:179 announced routes, but none was accepted' <<<"$out" || fail "text: $out"
+    # The default config has nothing to hint at.
+    srv_c_use ansage.toml
+    wait_until 15 on srv-c ansage doctor || fail "doctor fails with the default config"
+    out=$(on srv-c ansage doctor --json | jq -c .hints)
+    [ "$out" = '[]' ] || fail "hints with the default config: $out"
+}

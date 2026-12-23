@@ -53,6 +53,9 @@ impl Rib {
             Query::Summary(reply) => {
                 let _ = reply.send(self.summary());
             }
+            Query::Hints(reply) => {
+                let _ = reply.send(self.hints(std::time::Instant::now()));
+            }
             Query::Test { query, reply } => {
                 let _ = reply.send(self.trace(query));
             }

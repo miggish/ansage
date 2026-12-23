@@ -163,6 +163,17 @@ pub fn doctor(v: &Value) -> String {
     for issue in list(&v["issues"]) {
         let _ = writeln!(out, "- {}", text(issue));
     }
+    if !list(&v["hints"]).is_empty() {
+        out.push_str("\nHints, if routes are missing:\n");
+    }
+    for hint in list(&v["hints"]) {
+        let _ = writeln!(
+            out,
+            "- {}\n  Next: {}",
+            text(&hint["text"]),
+            text(&hint["command"])
+        );
+    }
     out
 }
 

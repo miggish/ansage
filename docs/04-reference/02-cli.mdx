@@ -298,7 +298,22 @@ Disabled peers are counted separately. The command reads snapshots and
 does not change routing state. A session transition can briefly appear
 as a mismatch. Repeat the check after convergence.
 
-The report includes `healthy`, `issues`, `peers`, `disabled`, `rib` and
+`hints` list what can explain missing routes, each with a command to run next. They can be
+intended, so they change neither `healthy` nor the exit status.
+
+| Hint `id` | Meaning |
+| --- | --- |
+| `no_routes_announced` | `import` is on, but the neighbor announced nothing. Reported after its End-of-RIB, or 60 s after the session came up. |
+| `no_routes_accepted` | The neighbor announced routes, but all were rejected. The text has the last reason. |
+| `no_next_hop` | There are routes of a family to send, but no next hop for them. |
+| `source_without_role` | An export filter would pass on the neighbor's routes, but it has no [`role`](/docs/guides/transit), so they are never passed on. |
+| `stale_routes` | Routes are kept from before the neighbor's restart and were not sent again yet. |
+| `drained`, `prefix_drained` | All own prefixes, or some of them, are drained. |
+| `managed_prefix_withdrawn` | A prefix from `announce_managed` is not announced. |
+
+A hint also has `text`, `command` and, if it is about one, the `neighbor` or the `prefixes`.
+
+The report includes `healthy`, `issues`, `hints`, `peers`, `disabled`, `rib` and
 `kernel` (null when off). Exit status 0 means the checks passed, 2 means
 the report lists issues and 1 means the request failed. The check cannot
 confirm remote reachability or detect external edits to the kernel table.

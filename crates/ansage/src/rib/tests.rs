@@ -2597,3 +2597,137 @@ fn a_flapping_neighbor_cannot_push_out_events_of_own_prefixes() {
     };
     assert_eq!(log.newest(&filter, 10, Default::default()).items.len(), 1);
 }
+
+fn hints(rib: &Rib, after: u64) -> Vec<(SourceId, Hint)> {
+    rib.hints(Instant::now() + Duration::from_secs(after))
+}
+
+fn end_of_rib(peer: SourceId, afi: Afi) -> RibMsg {
+    RibMsg::Update {
+        peer,
+        update: Update::end_of_rib(afi, Safi::UNICAST),
+    }
+}
+
+#[test]
+fn hints_tell_no_routes_from_rejected_and_from_not_yet_sent() {
+    let mut rib = rib(None);
+    let (up1, _rx1) = up(1, 64501);
+    run(&mut rib, vec![up1]);
+    assert_eq!(hints(&rib, 0), [], "it may still send them");
+    run(&mut rib, vec![end_of_rib(1, Afi::IPV4)]);
+    assert_eq!(hints(&rib, 0), [], "IPv6 is not complete");
+    assert_eq!(hints(&rib, 60), [(1, Hint::NothingAnnounced)]);
+    run(&mut rib, vec![end_of_rib(1, Afi::IPV6)]);
+    assert_eq!(hints(&rib, 0), [(1, Hint::NothingAnnounced)]);
+
+    // Our AS in the path.
+    let update = |path: &[u32]| RibMsg::Update {
+        peer: 1,
+        update: learned(path, &["198.51.100.0/24", "203.0.113.0/24"]),
+    };
+    run(&mut rib, vec![update(&[64501, LOCAL_ASN])]);
+    let none = Hint::NoneAccepted {
+        rejected: 2,
+        last_reason: "AS loop",
+    };
+    assert_eq!(hints(&rib, 0), [(1, none)]);
+    run(&mut rib, vec![update(&[64501])]);
+    assert_eq!(hints(&rib, 0), []);
+
+    // Accepted before and withdrawn by the neighbor: nothing is wrong.
+    let withdraw = Update {
+        withdrawn: vec![
+            "198.51.100.0/24".parse().unwrap(),
+            "203.0.113.0/24".parse().unwrap(),
+        ],
+        ..Update::default()
+    };
+    let msg = RibMsg::Update {
+        peer: 1,
+        update: withdraw,
+    };
+    run(&mut rib, vec![msg]);
+    assert_eq!(hints(&rib, 60), []);
+
+    // A new import policy starts over; "none" expects nothing.
+    let set = |import| RibMsg::PeerSettings {
+        peer: 1,
+        settings: Some(PeerSettings {
+            import,
+            ..PeerSettings::default()
+        }),
+    };
+    run(&mut rib, vec![set(Import::None)]);
+    assert_eq!(hints(&rib, 60), []);
+    run(&mut rib, vec![set(Import::All)]);
+    assert_eq!(hints(&rib, 0), [], "waits for the route refresh");
+    assert_eq!(hints(&rib, 61), [(1, Hint::NothingAnnounced)]);
+}
+
+#[test]
+fn hints_need_something_to_send_for_a_missing_next_hop() {
+    let mut rib = rib(None);
+    let (mut msg, _rx) = up(1, 64501);
+    let RibMsg::Up(peer) = &mut msg else {
+        unreachable!()
+    };
+    peer.next_hop_ipv6 = None;
+    run(&mut rib, vec![msg]);
+    assert_eq!(hints(&rib, 0), [(1, Hint::NoNextHop(Afi::IPV6))]);
+    let set = |export| RibMsg::PeerSettings {
+        peer: 1,
+        settings: Some(PeerSettings {
+            import: Import::None,
+            export,
+            ..PeerSettings::default()
+        }),
+    };
+    run(&mut rib, vec![set(Export::None)]);
+    assert_eq!(hints(&rib, 0), []);
+    run(&mut rib, vec![set(Export::Own)]);
+    rib.own(
+        false,
+        vec![p("2001:db8:1::/48")],
+        None,
+        &Source::Startup.into(),
+    );
+    assert_eq!(hints(&rib, 0), [], "no IPv6 prefix of our own");
+}
+
+#[test]
+fn hints_name_routes_that_are_never_passed_on() {
+    let config: Config = toml::from_str(
+        "asn = 64500
+        router_id = '192.0.2.1'
+        [[filter.all.rule]]
+        action = 'accept'
+        [[neighbor]]
+        address = '192.0.2.2'
+        asn = 64501
+        import = 'all'
+        [[neighbor]]
+        address = '192.0.2.3'
+        asn = 64502
+        role = 'customer'
+        export = 'all'
+        [[neighbor]]
+        address = '192.0.2.4'
+        asn = 64500
+        import = 'all'",
+    )
+    .unwrap();
+    let mut rib = Rib::new(RibConfig::new(&config));
+    let (up1, _rx1) = up(1, 64501);
+    let (up3, _rx3) = up(3, LOCAL_ASN);
+    let update = |peer, path: &[u32]| RibMsg::Update {
+        peer,
+        update: learned(path, &["198.51.100.0/24"]),
+    };
+    run(
+        &mut rib,
+        vec![up1, up3, update(1, &[64501]), update(3, &[])],
+    );
+    // Not neighbor 3: a customer gets routes learned over iBGP.
+    assert_eq!(hints(&rib, 0), [(1, Hint::NeverPassedOn { routes: 1 })]);
+}

@@ -613,6 +613,7 @@ async fn doctor_reports_idle_peers_without_changing_the_rib() {
     assert_eq!(report["peers"], 2);
     assert_eq!(report["issues"].as_array().unwrap().len(), 2);
     assert_eq!(report["kernel"], Value::Null);
+    assert_eq!(report["hints"], serde_json::json!([]));
     assert_eq!(report["rib"]["prefixes_ipv4"], 1);
     assert_eq!(client.send(r#"{"cmd":"rib"}"#).await, before);
     server.stop().await;
