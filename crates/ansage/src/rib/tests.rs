@@ -2605,7 +2605,7 @@ fn hints(rib: &Rib, after: u64) -> Vec<(SourceId, Hint)> {
 fn end_of_rib(peer: SourceId, afi: Afi) -> RibMsg {
     RibMsg::Update {
         peer,
-        update: Update::end_of_rib(afi, Safi::UNICAST),
+        update: eor(afi),
     }
 }
 
@@ -2730,4 +2730,28 @@ fn hints_name_routes_that_are_never_passed_on() {
     );
     // Not neighbor 3: a customer gets routes learned over iBGP.
     assert_eq!(hints(&rib, 0), [(1, Hint::NeverPassedOn { routes: 1 })]);
+}
+
+#[test]
+fn hints_count_routes_kept_through_a_restart() {
+    let (mut rib, _rx) = rib_with_gr_peer();
+    assert_eq!(hints(&rib, 0), []);
+    let down = RibMsg::Down {
+        peer: 1,
+        retain: retain(120, &[Afi::IPV4, Afi::IPV6]),
+    };
+    run(&mut rib, vec![down]);
+    assert_eq!(hints(&rib, 0), [(1, Hint::Stale { routes: 3 })]);
+
+    // Back: what it sent again is no longer stale, and End-of-RIB ends it.
+    let (msg, _rx) = up_gr(1, true);
+    let again = RibMsg::Update {
+        peer: 1,
+        update: learned(&[64501], &["198.51.100.0/24"]),
+    };
+    run(&mut rib, vec![msg, again]);
+    assert_eq!(hints(&rib, 0), [(1, Hint::Stale { routes: 2 })]);
+    let done = [Afi::IPV4, Afi::IPV6].map(|afi| end_of_rib(1, afi));
+    run(&mut rib, done.into());
+    assert_eq!(hints(&rib, 0), []);
 }
