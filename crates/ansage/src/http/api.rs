@@ -54,7 +54,9 @@ pub(super) fn api_request(name: &str, query: &str) -> Result<Request, ApiError> 
             }
         }
         "history" => {
-            allow(&["prefix", "neighbor", "type", "since", "until", "limit"])?;
+            allow(&[
+                "prefix", "neighbor", "type", "since", "until", "limit", "before",
+            ])?;
             Request::History(HistoryRequest {
                 prefix: get("prefix"),
                 neighbor: get("neighbor"),
@@ -62,6 +64,7 @@ pub(super) fn api_request(name: &str, query: &str) -> Result<Request, ApiError> 
                 since: get("since"),
                 until: get("until"),
                 limit: limit(get("limit"))?,
+                before: get("before"),
             })
         }
         "fib" => {

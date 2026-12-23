@@ -120,7 +120,7 @@ It shows sessions, what operators do and our own prefixes. `--routes` adds learn
 which with a full table is a lot. Naming a prefix, or a type that only learned routes have,
 adds them too.
 
-### `ansage history [PREFIX | ADDRESS] [--neighbor NEIGHBOR] [--type TYPE,...] [--since TIME] [--until TIME] [--limit N]`
+### `ansage history [PREFIX | ADDRESS] [--neighbor NEIGHBOR] [--type TYPE,...] [--since TIME] [--until TIME] [--limit N] [--before NEXT]`
 
 The same events from the past, oldest first, always with learned routes. At most the newest
 `--limit` (default 1000, up to 10000).
@@ -135,6 +135,16 @@ $ ansage history 203.0.113.0/24 --since 10m
 - A prefix matches exactly. An address matches every prefix that contains it.
 - `TIME` is how long ago (`90s`, `10m`, `2h`, `7d`) or UTC (`"2026-12-22 14:03"`).
 - `--neighbor` also finds best routes that moved to or away from that neighbor.
+
+When there are older events than the limit allows, the last line is the command for the page
+before:
+
+```txt
+-- older events: ansage history 203.0.113.0/24 --since '2026-12-22 13:53:22Z' --before 1798049700000-4711 --
+```
+
+No event is skipped or shown twice, also when new ones come in meanwhile. If events were deleted
+since, you get what is left before that place. Without `persist`, a restart ends the pages.
 
 ### Event types
 
@@ -192,7 +202,8 @@ persist = true
 ### JSON
 
 With `--json`, `watch` prints one event per line, without the first line. `history` prints an
-object with `events`, `more` (older events were left out), `deleted_before` (saved events from
+object with `events`, `more` (older events were left out), `next` (what to pass to `--before`
+for them as it is, else null), `deleted_before` (saved events from
 before this time were deleted, else null), `started` and `now`. An entry has
 `seq` (counts up from 1 at every start), `at` (unix milliseconds), `type` and the fields that
 apply. Lines in the files that ansage cannot

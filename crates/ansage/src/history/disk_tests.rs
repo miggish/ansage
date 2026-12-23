@@ -76,6 +76,7 @@ impl Run {
     fn query(&self) -> Query {
         Query {
             filter: Filter::default(),
+            before: None,
             addresses: Vec::new(),
             limit: 100_000,
             private: true,
@@ -162,7 +163,7 @@ fn events_survive_a_restart() {
     let (seen, more) = ask(&|q| q.limit = 3);
     assert_eq!((&seen[..], more), (&all.map(String::from)[4..], true));
     let (seen, more) = ask(&|q| q.limit = 6);
-    assert_eq!((seen.len(), more), (6, false), "only the start is cut");
+    assert_eq!((seen.len(), more), (7, false), "the start alone is no page");
     let (seen, _) = ask(&|q| {
         q.filter.neighbors = Some(Vec::new());
         q.addresses = vec!["10.0.0.1".into()];
@@ -459,4 +460,251 @@ fn stats_tell_when_saving_loses_events() {
     });
     run.disk.flush();
     assert_eq!(run.disk.stats(), None);
+}
+
+/// The same numbers for the same seed.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % end
+    }
+}
+
+/// Files of earlier runs: with gaps, lines cut short, runs over several
+/// files, runs with nothing in them, and a clock that was wrong.
+fn earlier_runs(dir: &Dir, random: &mut Random) {
+    let (mut started, mut seq) = (0, 0);
+    let mut runs = 0;
+    // In no order, but no two runs start at the same time.
+    let mut start = |random: &mut Random| {
+        runs += 1;
+        1000 + 64 * random.below(15) + runs
+    };
+    for file in 0..4 {
+        let mut text = String::new();
+        if file > 0 && random.below(2) == 0 {
+            text += &format!("{{\"started\":{started},\"continued\":true}}\n");
+        } else {
+            (started, seq) = (start(random), 0);
+            text += &format!("{{\"started\":{started},\"first\":true}}\n");
+        }
+        for _ in 0..random.below(12) {
+            match random.below(9) {
+                0 => {
+                    (started, seq) = (start(random), 0);
+                    text += &format!("{{\"started\":{started}}}\n");
+                }
+                1 => text += "{\"seq\":\n",
+                2 | 3 => {
+                    let missing = 1 + random.below(3);
+                    seq += missing;
+                    let routes = random.below(2) == 0;
+                    text += &format!("{{\"gap\":{missing},\"routes\":{routes},\"before\":5000}}\n");
+                }
+                n => {
+                    seq += 1;
+                    let kind = if n % 2 == 0 { "announce" } else { "withdraw" };
+                    text += &format!(
+                        "{{\"seq\":{seq},\"at\":5000,\"type\":\"{kind}\",\
+                         \"prefix\":\"192.0.2.0/24\",\"reason\":\"{started}-{seq}\"}}\n"
+                    );
+                }
+            }
+        }
+        fs::write(dir.0.join(format!("history-{}.jsonl", 100 + file)), text).unwrap();
+    }
+}
+
+/// Asks for page after page until there is no more, `between` two of them.
+fn pages(
+    log: &Log,
+    disk: Option<&Disk>,
+    mut query: Query,
+    mut between: impl FnMut(),
+) -> Vec<Value> {
+    let mut all = Vec::new();
+    for _ in 0..1000 {
+        let page = past(log, disk, &query).unwrap();
+        assert_eq!(page.more, page.next.is_some());
+        let mut items: Vec<Value> = page
+            .items
+            .iter()
+            .map(|i| serde_json::to_value(i).unwrap())
+            .collect();
+        items.append(&mut all);
+        all = items;
+        let Some(next) = page.next else {
+            return all;
+        };
+        // As text, like a client.
+        query.before = Some(next.to_string().parse().unwrap());
+        assert_eq!(query.before, Some(next));
+        between();
+    }
+    panic!("pages without end: {:?}", query.before);
+}
+
+#[test]
+fn pages_together_are_the_whole_history() {
+    for seed in 1..=60 {
+        let mut random = Random(seed);
+        let dir = Dir::new(&format!("pages-{seed}"));
+        earlier_runs(&dir, &mut random);
+        let settings = History {
+            events: 5,
+            route_events: 3,
+            persist_routes: seed % 2 == 0,
+            ..SAVE
+        };
+        // Some of its files are from a clock that was ahead.
+        let run = Run::new(&dir, settings, 1512, "192.0.2.1:179");
+        for i in 0..random.below(20) {
+            match random.below(2) {
+                0 => run.withdraw("192.0.2.0/24", &format!("now-{i}")),
+                _ => run.lost("192.0.2.0/24"),
+            }
+        }
+        for kinds in [vec![], vec![Kind::Withdraw], vec![Kind::Lost]] {
+            let query = |limit| {
+                let mut query = run.query();
+                query.filter.kinds = kinds.clone();
+                query.limit = limit;
+                query
+            };
+            let whole = run.ask(&query(1000)).0;
+            for limit in [1, 2, 3, 5, 8] {
+                let pages = pages(&run.log, Some(&run.disk), query(limit), || {});
+                assert_eq!(pages, whole, "seed {seed}, limit {limit}, {kinds:?}");
+            }
+            let whole = pages(&run.log, None, query(1000), || {});
+            for limit in [1, 2, 3, 5] {
+                let pages = pages(&run.log, None, query(limit), || {});
+                assert_eq!(
+                    pages, whole,
+                    "seed {seed}, limit {limit}, {kinds:?}, no files"
+                );
+            }
+        }
+    }
+}
+
+/// While someone reads, events come in and push out others.
+#[test]
+fn new_events_neither_repeat_nor_hide_older_ones() {
+    for seed in 1..=20 {
+        let mut random = Random(seed);
+        let dir = Dir::new(&format!("pages-live-{seed}"));
+        earlier_runs(&dir, &mut random);
+        let settings = History {
+            events: 5,
+            route_events: 3,
+            persist_routes: true,
+            ..SAVE
+        };
+        let run = Run::new(&dir, settings, 1512, "192.0.2.1:179");
+        for i in 0..12 {
+            match random.below(2) {
+                0 => run.withdraw("192.0.2.0/24", &format!("now-{i}")),
+                _ => run.lost("192.0.2.0/24"),
+            }
+        }
+        for limit in [1, 2, 3, 7] {
+            let whole = run.ask(&run.query()).0;
+            let mut query = run.query();
+            query.limit = limit;
+            let pages = pages(&run.log, Some(&run.disk), query, || {
+                run.withdraw("198.51.100.0/24", "later");
+                run.lost("198.51.100.0/24");
+            });
+            assert_eq!(pages, whole, "seed {seed}, limit {limit}");
+        }
+    }
+}
+
+/// What memory drops between two pages is said once, with the number.
+#[test]
+fn without_files_events_dropped_between_pages_are_a_gap() {
+    let log = Log::new(10, 10);
+    let event = || log.record(None, None, Data::Lost("test"));
+    (0..10).for_each(|_| event());
+    let query = |before| Query {
+        filter: Filter::default(),
+        before,
+        addresses: Vec::new(),
+        limit: 4,
+        private: true,
+        started: Timestamp(1),
+    };
+    let first = past(&log, None, &query(None)).unwrap();
+    assert_eq!(first.next.unwrap().to_string(), "1-7");
+    // The first eight are gone, two of which are on that page.
+    (0..8).for_each(|_| event());
+    let second = past(&log, None, &query(first.next)).unwrap();
+    let items = serde_json::to_value(&second.items).unwrap();
+    assert_eq!(items[1]["gap"], 6, "{items}");
+    assert!(!second.more && items.as_array().unwrap().len() == 2);
+
+    // Its run is over, and memory was all there was.
+    let mut other = query(first.next);
+    other.started = Timestamp(2);
+    let after_restart = past(&log, None, &other).unwrap();
+    assert!(after_restart.items.is_empty() && !after_restart.more);
+}
+
+#[test]
+fn a_place_in_deleted_files_gives_what_is_older() {
+    let dir = Dir::new("pages-deleted");
+    for (created, started) in [(100, 1000), (200, 2000), (300, 3000)] {
+        let text = format!(
+            "{{\"started\":{started}}}\n{{\"seq\":1,\"at\":{started},\"type\":\"undrain\",\"reason\":\"{started}\"}}\n"
+        );
+        fs::write(dir.0.join(format!("history-{created}.jsonl")), text).unwrap();
+    }
+    let run = Run::new(&dir, SAVE, 4000, "192.0.2.1:179");
+    let ask = |before: &str| {
+        let mut query = run.query();
+        query.before = Some(before.parse().unwrap());
+        run.ask(&query).0.iter().map(short).collect::<Vec<_>>()
+    };
+    let oldest = ["start 1000", "undrain 1000"];
+    assert_eq!(ask("2000-0"), oldest);
+    assert_eq!(ask("2000-1"), [&oldest[..], &["start 2000"]].concat());
+    fs::remove_file(dir.0.join("history-200.jsonl")).unwrap();
+    assert_eq!(ask("2000-1"), oldest);
+}
+
+#[test]
+fn places_are_checked() {
+    for good in [
+        "1798049700000-4711",
+        "1-0",
+        "1-2.3",
+        "1-2.0e",
+        "1-2.0r",
+        "1-2.3er",
+    ] {
+        assert_eq!(good.parse::<past::Before>().unwrap().to_string(), good);
+    }
+    for bad in [
+        "",
+        "1",
+        "1-",
+        "-1",
+        "1-2.",
+        "1-2.x",
+        "1-2-3",
+        "+1-2",
+        "1-2.99999",
+        "99999999999999999999-1",
+        "1-2.3re",
+        "10m",
+        "2026-12-22",
+    ] {
+        let err = bad.parse::<past::Before>().unwrap_err();
+        assert!(err.contains("next"), "{bad}: {err}");
+    }
 }

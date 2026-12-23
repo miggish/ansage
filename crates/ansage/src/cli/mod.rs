@@ -141,6 +141,10 @@ pub enum Command {
         /// At most this many of the newest events, up to 10000 [default: 1000].
         #[arg(long)]
         limit: Option<usize>,
+        /// Only events older than a page: its `next`, or what its last line
+        /// says.
+        #[arg(long, value_name = "NEXT")]
+        before: Option<String>,
     },
     /// Check peer sessions, initial synchronization and kernel route status.
     Doctor,
@@ -375,6 +379,7 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
             since,
             until,
             limit,
+            before,
         } => {
             let request = HistoryRequest {
                 prefix,
@@ -383,8 +388,11 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
                 since,
                 until,
                 limit,
+                before,
             };
-            call(socket, json, Request::History(request), watch::history)
+            call(socket, json, Request::History(request.clone()), |reply| {
+                watch::history(reply, socket, &request)
+            })
         }
         Command::Doctor => call(socket, json, Request::Doctor, show::doctor),
         Command::Upgrade {

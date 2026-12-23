@@ -261,6 +261,9 @@ pub struct HistoryRequest {
     /// At most this many of the newest events (default 1000, at most 10,000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
+    /// Only events older than a page: its `next`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
 }
 
 /// Reply to `history`.
@@ -271,6 +274,8 @@ pub struct HistoryReply {
     pub now: Timestamp,
     /// There are older events than `limit` allowed.
     pub more: bool,
+    /// With `more`: what to send as `before` to get them.
+    pub next: Option<String>,
     /// Saved events from before this time were deleted, at `max_size_mb` or
     /// `max_days`. Only known without `more`.
     pub deleted_before: Option<Timestamp>,

@@ -116,6 +116,14 @@ impl Ring {
         self.dropped + self.events.len() as u64
     }
 
+    /// The position of the first event from number `seq` on. None: it may
+    /// have been dropped.
+    fn place(&self, seq: u64) -> Option<u64> {
+        let before = self.events.partition_point(|e| e.seq < seq) as u64;
+        let first = self.events.front().is_some_and(|e| e.seq == seq);
+        (before > 0 || first || self.dropped == 0).then_some(self.dropped + before)
+    }
+
     fn get(&self, position: u64) -> Option<&Event> {
         let index = position.checked_sub(self.dropped)?;
         self.events.get(usize::try_from(index).ok()?)
@@ -311,6 +319,28 @@ impl Log {
         }
     }
 
+    /// Where the events before number `seq` end; None: all of them. And the
+    /// number of the next event there.
+    pub fn place(&self, seq: Option<u64>) -> (Cursor, u64) {
+        let state = self.state();
+        let seq = seq.unwrap_or(u64::MAX).min(state.next_seq);
+        // The buffers share the numbers, so one can tell about the other
+        // when that has dropped the place.
+        let older = seq.saturating_sub(1);
+        let [events, routes] = [&state.events, &state.routes].map(|ring| ring.place(seq));
+        let (events, routes) = match (events, routes) {
+            (Some(events), Some(routes)) => (events, routes),
+            (Some(events), None) => (events, older.saturating_sub(events)),
+            (None, Some(routes)) => (older.saturating_sub(routes), routes),
+            // All dropped. Only how many together is known.
+            (None, None) => {
+                let events = older.min(state.events.dropped);
+                (events, older - events)
+            }
+        };
+        (Cursor { events, routes }, seq)
+    }
+
     /// The buffer of learned routes last.
     pub fn stats(&self) -> [BufferStats; 2] {
         let state = self.state();
@@ -364,15 +394,26 @@ impl Log {
         Batch { items, more }
     }
 
-    /// The newest `limit` events `filter` wants, oldest first, and whether
-    /// there are older ones. Dropped events before `from` are no gap: the
-    /// reader has them from elsewhere.
+    /// The newest `limit` events before `end` that `filter` wants, oldest
+    /// first, and whether there are older ones. Dropped events before `from`
+    /// are no gap: the reader has them from elsewhere. `gaps_shown`: it knows
+    /// of the gap at the start of the buffer (learned routes last).
     ///
     /// Blocks: it looks at a part at a time, with pauses for the writers.
-    pub fn newest(&self, filter: &Filter, limit: usize, from: Cursor) -> Batch {
-        let end = self.end();
-        let mut events = Backwards::new(end.events, from.events, filter.wants_events());
-        let mut routes = Backwards::new(end.routes, from.routes, filter.wants_routes());
+    pub fn newest(
+        &self,
+        filter: &Filter,
+        limit: usize,
+        from: Cursor,
+        end: Cursor,
+        gaps_shown: [bool; 2],
+    ) -> Batch {
+        let [mut events, mut routes] = [
+            (end.events, from.events, filter.wants_events()),
+            (end.routes, from.routes, filter.wants_routes()),
+        ]
+        .map(|(end, from, wanted)| Backwards::new(end, from, wanted));
+        [events.gap_shown, routes.gap_shown] = gaps_shown;
         let mut items = Vec::new();
         let mut more = false;
         'parts: loop {
@@ -421,6 +462,7 @@ struct Backwards {
     at: Option<Timestamp>,
     /// Reached the start, or the buffer is not wanted.
     done: bool,
+    gap_shown: bool,
 }
 
 impl Backwards {
@@ -430,6 +472,7 @@ impl Backwards {
             from,
             at: None,
             done: !wanted,
+            gap_shown: false,
         }
     }
 
@@ -453,7 +496,7 @@ impl Backwards {
         }
         self.done = true;
         let missing = self.end.saturating_sub(self.from);
-        (missing > 0).then_some(Gap {
+        (missing > 0 && !self.gap_shown).then_some(Gap {
             missing,
             routes,
             before: self.at.or_else(|| Some(ring.events.front()?.at)),

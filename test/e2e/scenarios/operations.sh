@@ -884,3 +884,38 @@ table = 200'
         ["doctor", "events", "kernel_routes", "neighbors", "reload", "running_config", "summary"]' <<<"$out" >/dev/null || fail "unavailable: $(jq -c .unavailable <<<"$out")"
     jq -e '.sections.system.kernel != null and .daemon_version == null' <<<"$out" >/dev/null || fail "no system section"
 }
+
+scenario O21 default - "history: pages over the socket and HTTP are the same as everything at once"
+scn_O21() {
+    trap 'srv_c_use ansage.toml' EXIT
+    srv_c_conf o21 top='metrics_listen = "127.0.0.1:9179"'
+    srv_c_use gen-o21.toml
+    wait_until 15 prefix_present 198.51.100.0/24
+    local i whole pages='[]' page before='' command
+    for i in 1 2 3 4; do
+        on srv-c ansage withdraw 198.51.100.0/24 --reason "round $i" >/dev/null
+        on srv-c ansage announce 198.51.100.0/24 >/dev/null
+    done
+    whole=$(on srv-c ansage history --type announce,withdraw --json | jq -c .events)
+    for i in $(seq 20); do
+        if ((i % 2)); then
+            page=$(on srv-c ansage history --type announce,withdraw --limit 3 ${before:+--before "$before"} --json)
+        else
+            page=$(o10_scrape "/api/history?type=announce,withdraw&limit=3&before=$before")
+        fi
+        # Comes in while someone reads.
+        on srv-c ansage withdraw 2001:db8:2::/48 >/dev/null
+        on srv-c ansage announce 2001:db8:2::/48 >/dev/null
+        pages=$(jq -c --argjson all "$pages" '.events + $all' <<<"$page")
+        before=$(jq -r '.next // empty' <<<"$page")
+        [ -n "$before" ] || break
+    done
+    ((i > 2)) || fail "only $i pages"
+    # HTTP leaves out who it was.
+    jq -ne --argjson a "$pages" --argjson b "$whole" '($a | map(del(.user))) == ($b | map(del(.user)))' >/dev/null ||
+        fail "pages: $pages, whole: $whole"
+
+    command=$(on srv-c ansage history --type withdraw --limit 1 | sed -n 's/^-- older events: \(.*\) --$/\1/p')
+    [ -n "$command" ] || fail "no command for the page before"
+    on srv-c sh -c "$command" | grep -q withdraw || fail "$command shows no older event"
+}
