@@ -1,24 +1,32 @@
-# ansage
+<p align="center">
+  <a href="https://ansage.sh"><img src=".github/assets/banner.svg" width="100%" alt="ansage: your prefixes, announced. A BGP router for Linux, written in Rust."></a>
+</p>
 
-ansage is a BGP router for Linux, written in Rust. It is growing into a
-replacement for BIRD and FRR, and is safe by default: a new config sends only
-your own prefixes and accepts nothing.
+<p align="center">
+  <a href="https://github.com/miggish/ansage/releases/latest"><img src="https://img.shields.io/github/v/release/miggish/ansage?label=release&labelColor=191714&color=46CE83" alt="Latest release"></a>
+  <a href="https://github.com/miggish/ansage/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/miggish/ansage/ci.yml?branch=main&label=ci&labelColor=191714" alt="CI on main"></a>
+  <a href="https://github.com/miggish/ansage/actions/workflows/e2e.yml"><img src="https://img.shields.io/github/actions/workflow/status/miggish/ansage/e2e.yml?branch=main&label=e2e&labelColor=191714" alt="End-to-end tests on main"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-46CE83?labelColor=191714" alt="MIT license"></a>
+</p>
 
-Today it announces your own prefixes (anycast services, a VPS's IPv6 range) to
-one or more routers. With roles (RFC 9234) and filters it passes routes on to
-customers; with `[kernel]` it installs the best routes it learns into the Linux
-routing table.
+<p align="center">
+  <b><a href="https://ansage.sh/docs/getting-started/install">Install</a></b> &nbsp;·&nbsp;
+  <b><a href="https://ansage.sh/docs/getting-started/first-session">First session</a></b> &nbsp;·&nbsp;
+  <b><a href="https://ansage.sh/docs">Docs</a></b> &nbsp;·&nbsp;
+  <b><a href="https://github.com/miggish/ansage/releases">Releases</a></b>
+</p>
 
-- Runtime `ansage announce` / `ansage withdraw`, for health checks
-- Drain (RFC 8326) before maintenance, upgrades without dropping routes (Graceful Restart)
-- Filters and BGP roles that block route leaks; `ansage test` shows what happens to a route
-- TCP-MD5, GTSM, Prometheus metrics, JSON API and live events
-- Tested end to end against FRR and BIRD with real traffic
+ansage announces your own prefixes over BGP: anycast services, or the IPv6 range of
+your VPS. It can also learn routes, filter them, pass them on to customers and install
+them in the Linux kernel. It is growing into a replacement for BIRD and FRR.
+
+**Safe by default:** a new config sends only your own prefixes and accepts nothing.
 
 ## Quickstart
 
+Describe your network in `ansage.toml`:
+
 ```toml
-# ansage.toml
 asn = 64500
 router_id = "203.0.113.1"
 announce = ["192.0.2.0/24", "2001:db8:1::/48"]
@@ -28,30 +36,51 @@ address = "10.0.0.1"
 asn = 64501
 ```
 
+Install ansage with it, then see whether your neighbor is up:
+
 ```sh
 curl -fsSL https://github.com/miggish/ansage/releases/latest/download/install.sh \
   | sudo sh -s -- --config ./ansage.toml --operator "$USER"
 ansage show summary
 ```
 
-## Docs
+The installer needs Linux with systemd on x86_64 or aarch64. ansage also runs
+[without systemd](https://ansage.sh/docs/guides/without-systemd).
 
-The docs are in [`docs/`](docs/) and published as a website
-(`website/`):
+## What you can do
 
-- [Install](docs/01-getting-started/01-install.mdx) and [first session](docs/01-getting-started/02-first-session.mdx); [how ansage works](docs/02-concepts/01-how-it-works.mdx)
-- Guides: [anycast](docs/03-guides/01-anycast.mdx), [router configs (FRR, BIRD)](docs/03-guides/02-router-config.mdx), [next hops](docs/03-guides/03-next-hops.mdx), [health checks](docs/03-guides/04-health-checks.mdx), [drain](docs/03-guides/05-drain.mdx), [one neighbor down](docs/03-guides/06-peer-maintenance.mdx), [reload](docs/03-guides/07-reload.mdx), [upgrades](docs/03-guides/08-upgrades.mdx), [learn routes](docs/03-guides/09-learn-routes.mdx), [transit and filters](docs/03-guides/10-transit.mdx), [test and shadow test](docs/03-guides/11-test.mdx), [kernel routes](docs/03-guides/12-kernel-routes.mdx), [metrics and API](docs/03-guides/13-metrics-api.mdx), [security](docs/03-guides/14-security.mdx), [without systemd](docs/03-guides/15-without-systemd.mdx), [troubleshooting](docs/03-guides/16-troubleshooting.mdx)
-- Reference: [config](docs/04-reference/01-config.mdx) (generated from the doc comments in `crates/ansage/src/config.rs`), [CLI](docs/04-reference/02-cli.mdx), [HTTP API](docs/04-reference/03-http-api.mdx), [metrics](docs/04-reference/04-metrics.mdx), [signals, exit codes, files](docs/04-reference/05-runtime.mdx), [standards](docs/04-reference/06-standards.mdx)
-- Development: [crates](docs/05-development/01-crates.mdx), [end-to-end tests](docs/05-development/02-e2e.mdx)
+- **[Announce](https://ansage.sh/docs/guides/health-checks):** Let health checks announce and withdraw prefixes while ansage runs.
+- **[Drain](https://ansage.sh/docs/guides/drain):** Move traffic away before maintenance, for all routes or a single prefix.
+- **[Upgrade](https://ansage.sh/docs/guides/upgrades):** Replace the binary without dropping routes, using Graceful Restart.
+- **[Filter](https://ansage.sh/docs/guides/transit):** Block route leaks with filters and BGP roles, and [test](https://ansage.sh/docs/guides/test) what happens to a route.
+- **[Route](https://ansage.sh/docs/guides/kernel-routes):** Install the best learned routes in the Linux routing table.
+- **[Monitor](https://ansage.sh/docs/guides/metrics-api):** Use Prometheus metrics, a JSON API and live events.
+- **[Look back](https://ansage.sh/docs/reference/cli#events):** See what happened to a route and why, live or afterwards.
 
-## Crates
+Something broke? Ask ansage:
 
-| crate | what |
-|---|---|
-| `crates/ansage` | the daemon and its CLI (not published) |
-| `crates/ansage-bgp` | BGP-4 messages and the session state machine, without I/O |
-| `crates/ansage-netlink` | Linux rtnetlink messages for routes, nexthops, links and addresses |
+```console
+$ ansage history 203.0.113.0/24 --since 10m
+2026-12-22 14:03:22Z  lost      203.0.113.0/24  10.0.0.1: session down
+2026-12-22 14:03:22Z  best      203.0.113.0/24  10.0.0.1 -> 10.0.0.2  path 64502 3356  via 10.0.0.2
+2026-12-22 14:03:22Z  kernel    203.0.113.0/24  installed  via 10.0.0.2
+```
+
+## Documentation
+
+Everything is on [ansage.sh/docs](https://ansage.sh/docs). Good places to start:
+[how ansage works](https://ansage.sh/docs/concepts/how-it-works),
+[run an anycast service](https://ansage.sh/docs/guides/anycast),
+[configure FRR or BIRD on the other side](https://ansage.sh/docs/guides/router-config) and
+[troubleshooting](https://ansage.sh/docs/guides/troubleshooting).
+
+## Development
+
+`just check` runs the formatter, Clippy and the tests. ansage is
+[tested end to end](https://ansage.sh/docs/development/e2e) against FRR and BIRD, with
+real traffic. Start with the [crate overview](https://ansage.sh/docs/development/crates)
+and the rules in [AGENTS.md](AGENTS.md).
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+[MIT](LICENSE)
