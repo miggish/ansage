@@ -5,11 +5,6 @@ name: website
 
 on:
   pull_request:
-    paths:
-      - "website/**"
-      - "docs/**"
-      - "crates/ansage/src/config.rs"
-      - ".github/workflows/website.yml"
   push:
     branches: [main]
     paths:
@@ -26,7 +21,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Pull requests always start this workflow, so that main can require the build
+  # check: a skipped job passes it, a path filter would leave it pending. Keep the
+  # paths the same as for push. If this job fails, the build runs.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.diff.outputs.skip }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      # HEAD is the pull request merged into its base, HEAD^1 the base.
+      - id: diff
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- website docs \
+            crates/ansage/src/config.rs .github/workflows/website.yml; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:

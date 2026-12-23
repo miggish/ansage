@@ -1,6 +1,7 @@
-# End-to-end tests (test/e2e) on every pull request and push to main: ansage
-# against FRR and BIRD in containers, with real traffic. Nightly runs use the full tier. Manual runs can pick
-# the full tier or single scenarios.
+# End-to-end tests (test/e2e) on pull requests and every push to main: ansage
+# against FRR and BIRD in containers, with real traffic. Pull requests that only
+# change website/ or docs/ skip them. Nightly runs use the full tier. Manual runs
+# can pick the full tier or single scenarios.
 name: e2e
 
 on:
@@ -35,7 +36,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # main requires the e2e check. A skipped job passes it, a path filter on the
+  # workflow would leave it pending. If this job fails, the tests run. It runs for
+  # every event, because a skipped job can skip the release jobs that depend on it.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.diff.outputs.skip }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      # HEAD is the pull request merged into its base, HEAD^1 the base.
+      - id: diff
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- . ':!website' ':!docs'; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
   e2e:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
