@@ -206,6 +206,15 @@ impl Filter {
     }
 }
 
+/// One of the two buffers, for the metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferStats {
+    /// Events in memory.
+    pub entries: usize,
+    /// Events recorded since the start.
+    pub recorded: u64,
+}
+
 /// Events that were dropped before a reader got to them. Nobody knows what
 /// they were, so the filter may not have shown all of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +309,15 @@ impl Log {
             events: state.events.end(),
             routes: state.routes.end(),
         }
+    }
+
+    /// The buffer of learned routes last.
+    pub fn stats(&self) -> [BufferStats; 2] {
+        let state = self.state();
+        [&state.events, &state.routes].map(|ring| BufferStats {
+            entries: ring.events.len(),
+            recorded: ring.end(),
+        })
     }
 
     /// What `filter` wants after `cursor`, oldest first; moves the cursor.

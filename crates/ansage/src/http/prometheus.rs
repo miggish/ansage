@@ -156,8 +156,68 @@ pub async fn render(ctx: &Context) -> String {
             .ok();
         fib_metrics(&mut out, fib.as_ref());
     }
+    history_metrics(&mut out, ctx);
     process_metrics(&mut out);
     out
+}
+
+/// `ansage history`: what it has, and with `persist` how saving goes.
+fn history_metrics(out: &mut String, ctx: &Context) {
+    // Before the buffers: they only grow, so what is unsaved is never
+    // negative.
+    let disk = ctx.disk.as_ref().and_then(crate::history::Disk::stats);
+    let buffers = ctx.log.stats();
+    let names = ["events", "routes"];
+    let mut family = |name: &str, kind: &str, help: &str, values: &[u64]| {
+        let mut f = Family::new(out, name, kind, help);
+        for (buffer, value) in names.iter().zip(values) {
+            f.sample(name, &[("buffer", buffer)], value);
+        }
+    };
+    family(
+        "ansage_history_entries",
+        "gauge",
+        "Events in memory. Learned routes are in the buffer routes.",
+        &buffers.map(|b| b.entries as u64),
+    );
+    family(
+        "ansage_history_events_total",
+        "counter",
+        "Events recorded.",
+        &buffers.map(|b| b.recorded),
+    );
+    let Some(disk) = disk else {
+        return;
+    };
+    // Learned routes only with persist_routes.
+    let saved = 1 + usize::from(disk.routes);
+    let unsaved = [0, 1].map(|i| buffers[i].recorded.saturating_sub(disk.saved[i]));
+    family(
+        "ansage_history_unsaved_events",
+        "gauge",
+        "Events not saved to disk yet.",
+        &unsaved[..saved],
+    );
+    family(
+        "ansage_history_lost_events_total",
+        "counter",
+        "Events that left memory before they were saved to disk.",
+        &disk.lost[..saved],
+    );
+    Family::new(
+        out,
+        "ansage_history_write_errors_total",
+        "counter",
+        "Failed attempts to save events to disk.",
+    )
+    .sample("ansage_history_write_errors_total", &[], disk.errors);
+    Family::new(
+        out,
+        "ansage_history_disk_bytes",
+        "gauge",
+        "Size of the saved history.",
+    )
+    .sample("ansage_history_disk_bytes", &[], disk.bytes);
 }
 
 /// With `[kernel]`: what the FIB installed.

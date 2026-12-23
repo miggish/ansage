@@ -16,7 +16,7 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         mpsc::{self, RecvTimeoutError},
     },
     time::{Duration, Instant, SystemTime},
@@ -57,11 +57,27 @@ enum Command {
     Stop(mpsc::Sender<()>),
 }
 
+/// How saving goes, for the metrics. Pairs have learned routes last.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiskStats {
+    /// Events that are in the files or were lost.
+    pub saved: [u64; 2],
+    /// Events that left memory before they were saved.
+    pub lost: [u64; 2],
+    /// Attempts to write that failed.
+    pub errors: u64,
+    /// Size of all files.
+    pub bytes: u64,
+    /// Learned routes are saved too.
+    pub routes: bool,
+}
+
 /// The thread that saves events.
 #[derive(Debug, Clone)]
 pub struct Disk {
     dir: Arc<Path>,
     commands: mpsc::Sender<Command>,
+    stats: Arc<Mutex<Option<DiskStats>>>,
 }
 
 impl Disk {
@@ -69,7 +85,10 @@ impl Disk {
     pub fn start(dir: &Path, log: Log, settings: History, started: Timestamp) -> io::Result<Self> {
         let dir: Arc<Path> = dir.into();
         let (commands, rx) = mpsc::channel();
+        let stats = Arc::default();
         let writer = Writer {
+            shown: Arc::clone(&stats),
+            stats: DiskStats::default(),
             dir: dir.clone(),
             log,
             settings,
@@ -83,7 +102,16 @@ impl Disk {
         std::thread::Builder::new()
             .name("history".into())
             .spawn(move || writer.run(&rx))?;
-        Ok(Self { dir, commands })
+        Ok(Self {
+            dir,
+            commands,
+            stats,
+        })
+    }
+
+    /// None while saving is off.
+    pub fn stats(&self) -> Option<DiskStats> {
+        *self.stats.lock().expect("never poisoned")
     }
 
     pub fn set(&self, settings: History) {
@@ -122,6 +150,9 @@ struct Writer {
     announced: bool,
     failing: bool,
     pruned: Option<Instant>,
+    stats: DiskStats,
+    /// `stats` for others to read.
+    shown: Arc<Mutex<Option<DiskStats>>>,
 }
 
 struct Open {
@@ -135,6 +166,7 @@ impl Writer {
     fn run(mut self, commands: &mpsc::Receiver<Command>) {
         let mut more = false;
         loop {
+            self.show();
             let command = if self.settings.persist {
                 let wait = if more { Duration::ZERO } else { INTERVAL };
                 commands.recv_timeout(wait)
@@ -153,6 +185,7 @@ impl Writer {
                         self.save_all();
                         self.saved
                     });
+                    self.show();
                     let _ = reply.send(saved);
                 }
                 Ok(Command::Stop(reply)) => {
@@ -164,6 +197,15 @@ impl Writer {
                 }
             }
         }
+    }
+
+    fn show(&self) {
+        let stats = self.settings.persist.then_some(DiskStats {
+            saved: [self.saved.events, self.saved.routes],
+            routes: self.settings.persist_routes,
+            ..self.stats
+        });
+        *self.shown.lock().expect("never poisoned") = stats;
     }
 
     /// Everything recorded up to now, not what comes in meanwhile.
@@ -198,6 +240,7 @@ impl Writer {
             if !self.failing {
                 error!(%err, dir = %self.dir.display(), "cannot save the history, trying again");
             }
+            self.stats.errors += 1;
             self.failing = true;
             self.file = None;
             return false;
@@ -207,6 +250,11 @@ impl Writer {
             self.failing = false;
         }
         self.saved = next;
+        for item in &batch.items {
+            if let Item::Gap(gap) = item {
+                self.stats.lost[usize::from(gap.routes)] += gap.missing;
+            }
+        }
         if !batch.items.is_empty() || self.pruned.is_none_or(|t| t.elapsed() > PRUNE_INTERVAL) {
             self.prune();
         }
@@ -295,6 +343,7 @@ impl Writer {
                 self.file = None;
             }
         }
+        self.stats.bytes = total;
     }
 }
 

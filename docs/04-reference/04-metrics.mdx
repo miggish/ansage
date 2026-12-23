@@ -71,6 +71,25 @@ Only with `[kernel]`.
 | `ansage_fib_next_hops` | gauge | `state` | BGP next hops, `reachable` or `unreachable` through the kernel |
 | `ansage_fib_errors_total` | counter | `reason` | changes the kernel refused, by errno |
 
+## History
+
+How [`ansage history`](/docs/reference/cli#events) is doing. `buffer` is `routes` for learned
+routes and `events` for everything else.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `ansage_history_entries` | gauge | `buffer` | events in memory |
+| `ansage_history_events_total` | counter | `buffer` | events recorded since ansage started |
+
+Only with `persist` in `[history]`; `buffer="routes"` only with `persist_routes`:
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `ansage_history_unsaved_events` | gauge | `buffer` | events not saved yet, normally close to 0 |
+| `ansage_history_lost_events_total` | counter | `buffer` | events that left memory before they were saved |
+| `ansage_history_write_errors_total` | counter | | failed attempts to save, several per second while the disk is full |
+| `ansage_history_disk_bytes` | gauge | | size of the files |
+
 ## Process
 
 | Metric | Type | Meaning |

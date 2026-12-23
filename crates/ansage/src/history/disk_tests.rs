@@ -424,3 +424,39 @@ fn a_file_the_query_does_not_need_is_not_a_deleted_one() {
     fs::remove_file(&old).unwrap();
     assert_eq!(run.deleted_before(&query), Some(Timestamp(9000)));
 }
+
+#[test]
+fn stats_tell_when_saving_loses_events() {
+    let dir = Dir::new("stats");
+    let small = History { events: 3, ..SAVE };
+    let run = Run::new(&dir, small, 1000, "10.0.0.1:179");
+    run.withdraw("192.0.2.0/24", "a");
+    run.disk.flush();
+    let stats = run.disk.stats().unwrap();
+    let size = fs::metadata(&dir.files()[0]).unwrap().len();
+    assert_eq!((stats.saved, stats.lost), ([1, 0], [0, 0]));
+    assert_eq!((stats.errors, stats.bytes, stats.routes), (0, size, false));
+
+    let away = dir.0.with_extension("away");
+    fs::remove_file(&dir.files()[0]).unwrap();
+    fs::rename(&dir.0, &away).unwrap();
+    for _ in 0..5 {
+        run.withdraw("192.0.2.0/24", "b");
+    }
+    run.disk.flush();
+    let stats = run.disk.stats().unwrap();
+    assert!(stats.errors > 0);
+    assert_eq!((stats.saved, run.log.stats()[0].recorded), ([1, 0], 6));
+    fs::rename(&away, &dir.0).unwrap();
+    run.disk.flush();
+    let stats = run.disk.stats().unwrap();
+    assert_eq!((stats.saved, stats.lost), ([6, 0], [2, 0]));
+    assert_eq!(run.log.stats()[0].entries, 3);
+
+    run.disk.set(History {
+        persist: false,
+        ..small
+    });
+    run.disk.flush();
+    assert_eq!(run.disk.stats(), None);
+}

@@ -532,10 +532,15 @@ async fn json_api_on_the_metrics_listener() {
     for sample in [
         r#"ansage_rib_prefixes{family="ipv4"} 1"#,
         r#"ansage_rib_prefixes{family="ipv6"} 0"#,
+        r#"ansage_history_entries{buffer="events"} 1"#,
+        r#"ansage_history_events_total{buffer="routes"} 0"#,
         r#"ansage_peer_info{neighbor="10.0.0.1:179",asn="64501",description="router 1"} 1"#,
     ] {
         assert!(body.lines().any(|line| line == sample), "missing {sample}");
     }
+
+    // Nothing about files when nothing is saved.
+    assert!(!body.contains("ansage_history_write_errors_total"));
 
     shutdown.send(true).unwrap();
     task.await.unwrap();

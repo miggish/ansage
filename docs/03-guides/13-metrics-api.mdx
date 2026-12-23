@@ -65,6 +65,11 @@ groups:
         annotations:
           summary: "{{ $labels.instance }}: the kernel refused route changes ({{ $labels.reason }})"
 
+      - alert: AnsageHistoryNotSaved
+        expr: increase(ansage_history_write_errors_total[5m]) > 0
+        annotations:
+          summary: "{{ $labels.instance }} cannot save its history, see the log"
+
       - alert: AnsageDown
         expr: up{job="ansage"} == 0
         for: 1m
