@@ -90,7 +90,10 @@ Both commands accept `--json`. See the [CLI reference](/docs/reference/cli)
 for exit codes and the [reload guide](/docs/guides/reload) for the changes
 that reconnect a neighbor.
 
-## New in v0.6.0
+## New in v0.8.0
 
-- [Announcement leases](/docs/guides/health-checks) let a health checker renew a prefix with `ansage announce 192.0.2.0/24 --ttl 30s`. If renewal stops, the route expires.
-- [Confirmed reloads](/docs/guides/reload) restore the previous configuration if you lose access before running `ansage confirm`. Check `ansage reload --status` for restart recovery before your first trial.
+- [`ansage history`](/docs/reference/cli#events) shows what happened to a route and why, from the neighbor to the kernel. `ansage watch` shows it live.
+- `--reason "disk full"` on announce, withdraw, drain and undrain records why you made a change.
+- [Saved history](/docs/reference/cli#after-a-restart) keeps events across restarts with `persist` in `[history]`.
+
+Since v0.7.0, ansage can also [drain a single prefix](/docs/guides/drain) and keep [health-managed prefixes](/docs/guides/health-checks) withdrawn until a check announces them.
