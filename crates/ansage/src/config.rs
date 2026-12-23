@@ -1,3 +1,7 @@
+mod shared;
+
+pub use shared::{REMOVED, Removed, SharedConfig};
+
 use std::{
     collections::{BTreeMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -729,6 +733,21 @@ impl Config {
             source,
         })?;
         Self::from_source(path, text)
+    }
+
+    /// Without the keys from `password_file`s, for `ansage report`: whoever
+    /// runs it may not be allowed to read them.
+    pub fn load_without_keys(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        let config: Config = toml::from_str(&text).map_err(|source| ConfigError::Parse {
+            path: path.to_owned(),
+            source,
+        })?;
+        config.validate()?;
+        Ok(config)
     }
 
     pub fn source(&self) -> &str {

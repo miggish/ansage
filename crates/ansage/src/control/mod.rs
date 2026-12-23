@@ -42,6 +42,7 @@ use crate::{
     peer::status::{PeerHandle, Timestamp},
     rib::{RibMsg, Target},
 };
+pub use events::BUSY;
 use proto::{Envelope, Reply};
 
 /// Longest request line in bytes.
@@ -58,6 +59,10 @@ const LAST_REPLIES: Duration = Duration::from_secs(1);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// A reload stops changed neighbors (each within a few seconds).
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(20);
+/// The error of requests about kernel routes without `[kernel]`.
+pub const NO_KERNEL: &str = "no [kernel] in the config: ansage installs no routes";
+/// The error for a client beyond MAX_CONNECTIONS.
+pub const TOO_MANY: &str = "too many clients";
 /// Routes per family in a `rib` reply without `limit`, and the maximum.
 const DEFAULT_LIMIT: usize = 1000;
 const MAX_LIMIT: usize = 100_000;
@@ -88,6 +93,8 @@ pub struct Context {
 
 pub enum ReloadAction {
     Status(Option<Box<crate::config::Config>>),
+    /// The running config, as [`crate::config::SharedConfig`].
+    Config,
     Preview,
     /// Like `Preview`, and what computing the impact needs, to the sender.
     Impact(oneshot::Sender<PlannedReload>),
@@ -198,7 +205,7 @@ pub async fn run(
 }
 
 async fn refuse(mut stream: UnixStream) {
-    let line = encode(&Reply::Error("too many clients".into()));
+    let line = encode(&Reply::Error(TOO_MANY.into()));
     let _ = tokio::time::timeout(Duration::from_secs(1), stream.write_all(line.as_bytes())).await;
 }
 

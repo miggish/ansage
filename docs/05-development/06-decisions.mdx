@@ -33,6 +33,16 @@ of CLI formatting and avoids a second writer to any table. The observations
 are taken at different times. See [the CLI reference](/docs/reference/cli)
 for the scope of each check.
 
+## Reports allow fields instead of removing them
+
+`ansage report` reads every reply into types that list what may be shared, so a field added to a
+reply later stays out. Text is written again from the numbers or words that were recognized, or
+shown as `<removed>`. The daemon redacts its config itself: `config/shared.rs` names every
+setting, and a new one does not compile until someone decides about it. A test puts secrets into
+real replies and looks for them in the report.
+
+The command collects the sections, not the daemon, so a report is possible without one.
+
 ## The RIB owns export history
 
 A requested refresh marks prefixes for resend. The last advertisement stays

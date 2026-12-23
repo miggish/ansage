@@ -47,7 +47,7 @@ impl Default for Queries {
 pub(super) const MAX_WAITING: usize = 4;
 
 /// The error when there are already that many.
-pub(crate) const BUSY: &str = "too many history queries at once, try again";
+pub const BUSY: &str = "too many history queries at once, try again";
 
 /// `private`: see [`crate::history::EventJson::new`].
 pub(super) async fn history(

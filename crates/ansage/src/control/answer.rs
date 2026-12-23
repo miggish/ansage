@@ -129,6 +129,14 @@ pub(super) async fn answer_user(
             .map_err(|_| "config reader stopped")?;
             reload(ctx, ReloadAction::Status(disk)).await
         }
+        Request::Config => {
+            let config = reload(ctx, ReloadAction::Config).await?;
+            // The client can be in another directory.
+            let path = ctx.config_path.as_ref();
+            let path = path.and_then(|path| std::path::absolute(path).ok());
+            let path = path.as_deref().and_then(std::path::Path::to_str);
+            Ok(serde_json::json!({"path": path, "config": config}))
+        }
         Request::ReloadPreview => reload(ctx, ReloadAction::Preview).await,
         Request::ReloadImpact => super::impact::impact(ctx).await,
         Request::ReloadExpected { id, seconds } => {
@@ -392,7 +400,8 @@ pub(super) async fn restart(
     }
     let report = serde_json::json!({
         "started": ctx.started,
-        "config": ctx.config_path,
+        // JSON has no other bytes than text, and `json!` would panic.
+        "config": ctx.config_path.as_deref().and_then(std::path::Path::to_str),
         "supervised": supervised,
         "restart_time": restart_time,
         "neighbors": neighbors,
@@ -585,10 +594,7 @@ pub(crate) async fn ask_fib<T>(
     ctx: &Context,
     query: impl FnOnce(oneshot::Sender<T>) -> FibQuery,
 ) -> Result<T, String> {
-    let fib = ctx
-        .fib
-        .as_ref()
-        .ok_or("no [kernel] in the config: ansage installs no routes")?;
+    let fib = ctx.fib.as_ref().ok_or(super::NO_KERNEL)?;
     let gone = || "the FIB is not running".to_string();
     let (tx, rx) = oneshot::channel();
     fib.send(FibMsg::Query(query(tx))).map_err(|_| gone())?;

@@ -249,6 +249,9 @@ export interface DoctorHint {
     id: string;
     neighbor?: string;
     prefixes?: Array<string>;
+    family?: string;
+    rejected?: number;
+    reason?: string;
     text: string;
     command: string;
 }
