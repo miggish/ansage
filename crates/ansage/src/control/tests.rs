@@ -1042,8 +1042,9 @@ async fn reports_have_no_secrets() {
     reporters[0].error("connect: SECRET");
     reporters[0].error("connect: Connection refused (os error 111)");
     let shutdown = Notification::admin_shutdown(SECRET);
-    reporters[1].down(&DownReason::Received(shutdown));
+    reporters[0].down(&DownReason::Received(shutdown));
     reporters[1].error("SECRET");
+    reporters[1].down(&DownReason::ConnectionClosed);
 
     let ask = async |request: Request| {
         let reply = answer::answer_user(&ctx, Some(4_242_424), request).await;
@@ -1120,11 +1121,13 @@ async fn reports_have_no_secrets() {
     assert_eq!(neighbors[0]["neighbor"]["description"], "<removed>");
     let error = &neighbors[0]["status"]["last_error"]["message"];
     assert_eq!(error, "connect: Connection refused (os error 111)");
-    let down = &neighbors[1]["status"]["last_down"];
+    let down = &neighbors[0]["status"]["last_down"];
     assert_eq!(down["reason"], "notification received");
     assert_eq!(down["notification"]["subcode"], 2);
     assert_eq!(down["notification"]["shutdown_text"], "<removed>");
     assert_eq!(down["notification"]["data"], "<removed>");
+    let down = &neighbors[1]["status"]["last_down"];
+    assert_eq!(down["reason"], "connection closed");
     let reasons: Vec<&str> = sections["events"]["events"]
         .as_array()
         .unwrap()
@@ -1138,6 +1141,7 @@ async fn reports_have_no_secrets() {
             "connect: Connection refused (os error 111)",
             "notification received: cease (6/2) <removed>",
             "<removed>",
+            "connection closed",
             "<removed>",
             "<removed>",
             "<removed>",

@@ -334,7 +334,7 @@ Collected: 9/9 sections
 | --- | --- |
 | `system` | Operating system, kernel version and architecture |
 | `running_config` | The config the daemon runs with |
-| `config_on_disk` | The config file as it is now: `--config`, else the file the running daemon was started with; `/etc/ansage/ansage.toml` if no daemon runs |
+| `config_on_disk` | The config file as it is now: `--config`, else the file the running daemon was started with. Only if nothing runs at the default socket: `/etc/ansage/ansage.toml`. `source` says which, and `is_daemons_file` whether the running daemon uses it. |
 | `summary` | Route counts, own prefixes, leases and drains |
 | `doctor` | The checks and hints of `ansage doctor` |
 | `neighbors` | Session state, last errors, counters and route counts |
@@ -343,8 +343,9 @@ Collected: 9/9 sections
 | `events` | The newest 200 events about sessions and own prefixes |
 
 A section that cannot be collected is null, and `unavailable` says why. The others are still
-there, so the command also works when ansage is not running. The exit status is 0 if the report
-was written. It has the versions of the command and of the daemon, and a `schema_version`.
+there, so the command also works when ansage is not running. If the file given with
+`--config` does not say which socket to use, no daemon is asked; name the socket with `--socket`.
+The exit status is 0 if the report was written. It has the versions of the command and of the daemon, and a `schema_version`.
 
 **Left out:** passwords, paths, comments, descriptions, the reasons and users of commands, and
 texts from neighbors. A value that was set shows as `<removed>`. The log is not included, because

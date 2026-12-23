@@ -9,12 +9,14 @@ mod text;
 use std::{
     collections::BTreeMap,
     fs::OpenOptions,
-    io::Write,
+    io::{ErrorKind, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::Mutex,
     thread,
+    time::{Duration, Instant},
 };
 
 use ansage_bgp::wire::Prefix;
@@ -28,7 +30,7 @@ use crate::{
         REMOVED, Removed, SharedConfig,
     },
     control::{
-        NO_KERNEL,
+        NO_KERNEL, TOO_MANY,
         proto::{HistoryRequest, Request},
     },
     history::{Kind, time},
@@ -40,6 +42,11 @@ use text::{Checked, DownText, Interface, Issue, Release, Word};
 const SCHEMA_VERSION: u32 = 1;
 /// The newest events about sessions and our own prefixes.
 const EVENTS: usize = 200;
+/// For all answers together; the slowest request, about the last reload, can
+/// take 20 s.
+const TIMEOUT: Duration = Duration::from_secs(40);
+/// How long to try again while the daemon has too many clients.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// The packaged config, when neither `--config` nor the daemon names one.
 const PACKAGED_CONFIG: &str = "/etc/ansage/ansage.toml";
 
@@ -49,7 +56,7 @@ pub struct Report {
     /// UTC.
     generated_at: String,
     cli_version: &'static str,
-    /// None: the daemon did not answer.
+    /// None: there is no summary.
     daemon_version: Option<Checked<Release>>,
     note: &'static str,
     /// Not in the report: free text cannot be redacted reliably.
@@ -65,13 +72,34 @@ struct Sections {
     /// What the daemon runs with.
     running_config: Option<SharedConfig>,
     /// What the file says now; the daemon may not have loaded it.
-    config_on_disk: Option<SharedConfig>,
+    config_on_disk: Option<OnDisk>,
     summary: Option<Summary>,
     doctor: Option<Doctor>,
     neighbors: Option<Vec<Neighbor>>,
     kernel_routes: Option<KernelRoutes>,
     reload: Option<Reload>,
     events: Option<Events>,
+}
+
+#[derive(Serialize)]
+struct OnDisk {
+    source: Source,
+    /// Whether the running daemon was started with this file; None: unknown.
+    is_daemons_file: Option<bool>,
+    /// The config is complete, but the daemon could not load it like this.
+    problem: Option<String>,
+    config: SharedConfig,
+}
+
+/// Who named the config file.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+enum Source {
+    #[serde(rename = "--config")]
+    Option,
+    #[serde(rename = "the running ansage")]
+    Daemon,
+    #[serde(rename = "the default, as no ansage is running")]
+    Packaged,
 }
 
 #[derive(Serialize)]
@@ -129,8 +157,8 @@ struct Drained {
 struct Doctor {
     healthy: bool,
     issues: Vec<Checked<Issue>>,
-    #[serde(default)]
-    hints: Vec<Hint>,
+    /// None: the daemon is too old for hints.
+    hints: Option<Vec<Hint>>,
     peers: u64,
     disabled: u64,
 }
@@ -141,6 +169,7 @@ struct Hint {
     neighbor: Option<SocketAddr>,
     #[serde(default)]
     prefixes: Vec<Checked<Prefix>>,
+    family: Option<Checked<Word>>,
     rejected: Option<u64>,
     reason: Option<Checked<Word>>,
 }
@@ -328,6 +357,8 @@ struct Events {
     started: u64,
     now: u64,
     more: bool,
+    /// Saved events from before this time are gone.
+    deleted_before: Option<u64>,
     events: Vec<Event>,
 }
 
@@ -344,6 +375,9 @@ struct Event {
     prefix: Option<Checked<Prefix>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     neighbor: Option<Checked<IpAddr>>,
+    /// Neighbors can share an address. Counted anew by every run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    neighbor_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<Checked<Word>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -384,6 +418,7 @@ impl From<ClientError> for Unavailable {
                 format!("cannot connect to ansage: {}", system_error(source))
             }
             ClientError::Io(source) => format!("talking to ansage: {}", system_error(source)),
+            ClientError::NoSocket(why) => (*why).into(),
             ClientError::NoReply | ClientError::Closed => "ansage closed the connection".into(),
             ClientError::BadReply(_) => "unexpected reply".into(),
             ClientError::Ansage(text) if text.starts_with("bad request") => {
@@ -420,7 +455,7 @@ fn config_error(path: &Path, err: &ConfigError) -> Unavailable {
 }
 
 /// The daemon names the path, so it can be anything.
-fn load(path: &Path) -> Section<SharedConfig> {
+fn load(path: &Path) -> Section<(SharedConfig, Option<String>)> {
     const MAX_SIZE: u64 = 64 << 20;
     if let Ok(file) = std::fs::metadata(path)
         && (!file.is_file() || file.len() > MAX_SIZE)
@@ -431,10 +466,42 @@ fn load(path: &Path) -> Section<SharedConfig> {
             full: format!("{}: {}", path.display(), text()),
         });
     }
-    match Config::load(path) {
-        Ok(config) => Ok((&config).into()),
-        Err(err) => Err(config_error(path, &err)),
-    }
+    let config = Config::load_without_keys(path).map_err(|err| config_error(path, &err))?;
+    let problem = Config::load(path).err().map(|err| match err {
+        ConfigError::Read { source, .. } => {
+            format!("a password_file cannot be read: {}", system_error(&source))
+        }
+        _ => "a password_file cannot be used".into(),
+    });
+    Ok(((&config).into(), problem))
+}
+
+/// `named`: with `--config`. `guess`: whether the packaged file is likely
+/// the one of the daemon that is not running.
+fn on_disk(named: Option<&Path>, daemons: Option<PathBuf>, guess: bool) -> Section<OnDisk> {
+    let (source, path) = match (named, &daemons) {
+        (Some(path), _) => (Source::Option, path),
+        (None, Some(path)) => (Source::Daemon, path.as_path()),
+        (None, None) if guess => (Source::Packaged, Path::new(PACKAGED_CONFIG)),
+        (None, None) => {
+            let text = || "not known which file ansage uses".to_string();
+            return Err(Unavailable {
+                shared: text(),
+                full: format!("{}; name it with --config", text()),
+            });
+        }
+    };
+    let (config, problem) = load(path)?;
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    let is_daemons_file = daemons
+        .as_deref()
+        .and_then(|other| Some(real(other)? == real(path)?));
+    Ok(OnDisk {
+        source,
+        is_daemons_file,
+        problem,
+        config,
+    })
 }
 
 /// From `TOML parse error at line 2, column 12`.
@@ -465,13 +532,40 @@ fn read<T: DeserializeOwned>(answer: Answer) -> Section<T> {
     })
 }
 
-/// Everything that can be had. `ask` sends one request to the daemon.
+/// Sends `requests`, a few at a time: the daemon serves only some clients at
+/// once, and others need it too. With one at a time a slow answer would hold
+/// up all others.
+fn ask_all<const N: usize>(
+    requests: [Request; N],
+    ask: impl Fn(Request) -> Answer + Sync,
+) -> [Answer; N] {
+    const AT_ONCE: usize = 3;
+    let waiting = Mutex::new(requests.into_iter().enumerate());
+    let answers = Mutex::new([const { None }; N]);
+    thread::scope(|scope| {
+        for _ in 0..AT_ONCE {
+            scope.spawn(|| {
+                loop {
+                    let next = waiting.lock().expect("never poisoned").next();
+                    let Some((i, request)) = next else { break };
+                    let answer = ask(request);
+                    answers.lock().expect("never poisoned")[i] = Some(answer);
+                }
+            });
+        }
+    });
+    let answers = answers.into_inner().expect("never poisoned");
+    answers.map(|answer| answer.expect("every request was asked"))
+}
+
+/// Everything that can be had. `ask` sends one request to the daemon at the
+/// default socket or, if not `default_socket`, at another one.
 fn collect(
     config: Option<&Path>,
+    default_socket: bool,
     now: Timestamp,
     ask: impl Fn(Request) -> Answer + Sync,
 ) -> (Report, Vec<(&'static str, String)>) {
-    let ask = &ask;
     let events = Request::History(HistoryRequest {
         kinds: vec![
             Kind::Neighbor,
@@ -483,8 +577,7 @@ fn collect(
         limit: Some(EVENTS),
         ..HistoryRequest::default()
     });
-    // At the same time: a daemon that hangs lets every request time out.
-    let [running, summary, doctor, neighbors, kernel, reload, events] = thread::scope(|scope| {
+    let [running, summary, doctor, neighbors, kernel, reload, events] = ask_all(
         [
             Request::Config,
             Request::Summary,
@@ -493,35 +586,26 @@ fn collect(
             Request::Fib,
             Request::ReloadStatus,
             events,
-        ]
-        .map(|request| scope.spawn(move || ask(request)))
-        .map(|thread| thread.join().unwrap_or(Err(ClientError::NoReply)))
-    });
+        ],
+        ask,
+    );
 
+    /// Apart, so that the path is known even if the config is not.
     #[derive(Deserialize)]
     struct Running {
         path: Option<PathBuf>,
-        config: SharedConfig,
+        config: Value,
     }
-    let running: Section<Running> = read(running);
-    // Another file than the daemon's would mislead, so the packaged path is
-    // only a guess for when there is no daemon to ask.
-    let path = match (config, &running, &summary) {
-        (Some(path), ..) => Some(path.to_owned()),
-        (None, Ok(running), _) => running.path.clone(),
-        (None, Err(_), Err(ClientError::Connect { .. })) => Some(PACKAGED_CONFIG.into()),
-        (None, Err(_), _) => None,
+    let nobody_listens = matches!(
+        &summary,
+        Err(ClientError::Connect { source, .. })
+            if matches!(source.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+    );
+    let (path, running) = match read::<Running>(running) {
+        Ok(running) => (running.path, read(Ok(running.config))),
+        Err(err) => (None, Err(err)),
     };
-    let on_disk: Section<SharedConfig> = match &path {
-        Some(path) => load(path),
-        None => {
-            let text = || "the running ansage does not say which file it uses".to_string();
-            Err(Unavailable {
-                shared: text(),
-                full: format!("{}; name it with --config", text()),
-            })
-        }
-    };
+    let on_disk = on_disk(config, path, default_socket && nobody_listens);
     let kernel = match kernel {
         Err(ClientError::Ansage(text)) if text == NO_KERNEL => {
             Ok(KernelRoutes::Off { enabled: false })
@@ -532,7 +616,7 @@ fn collect(
     let mut missing = Missing::default();
     let mut sections = Sections {
         system: Some(system()),
-        running_config: missing.keep("running_config", running.map(|r| r.config)),
+        running_config: missing.keep("running_config", running),
         config_on_disk: missing.keep("config_on_disk", on_disk),
         summary: missing.keep("summary", read(summary)),
         doctor: missing.keep("doctor", read(doctor)),
@@ -606,27 +690,66 @@ fn system() -> System {
 /// How many sections a report can have.
 const SECTIONS: usize = 9;
 
+/// The socket to ask. An invalid config must not stop the report, it can be
+/// the problem; but another ansage than the one meant would mislead.
+fn socket_path(socket: Option<PathBuf>, config: Option<&Path>) -> Result<PathBuf, &'static str> {
+    /// Everything else in the file may be wrong.
+    #[derive(Deserialize)]
+    struct Only {
+        control_socket: Option<PathBuf>,
+    }
+    let (None, Some(config)) = (&socket, config) else {
+        return Ok(socket.unwrap_or_else(|| DEFAULT_CONTROL_SOCKET.into()));
+    };
+    let only: Only = std::fs::read_to_string(config)
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok())
+        .ok_or("not asked: the config does not say which socket to use, name it with --socket")?;
+    match only.control_socket {
+        Some(path) if path.as_os_str().is_empty() => Err("control_socket is turned off"),
+        Some(path) => Ok(path),
+        None => Ok(DEFAULT_CONTROL_SOCKET.into()),
+    }
+}
+
+/// Asks again while the daemon has too many clients.
+fn patiently(deadline: Instant, ask: impl Fn() -> Answer) -> Answer {
+    loop {
+        match ask() {
+            Err(ClientError::Ansage(text)) if text == TOO_MANY && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(200));
+            }
+            answer => return answer,
+        }
+    }
+}
+
 pub fn run(socket: Option<PathBuf>, config: Option<&Path>, json: bool) -> ExitCode {
-    // An invalid config must not stop the report: it can be the problem.
-    let socket = socket
-        .or_else(|| Some(Config::load(config?).ok()?.control_socket))
-        // Empty when turned off: connecting fails, and the report says so.
-        .unwrap_or_else(|| DEFAULT_CONTROL_SOCKET.into());
+    let socket = socket_path(socket, config);
+    let default = socket.as_deref() == Ok(Path::new(DEFAULT_CONTROL_SOCKET));
     let now = Timestamp::now();
-    let (report, missing) = collect(config, now, |request| {
-        client::request_bounded(&socket, request)
+    let deadline = Instant::now() + TIMEOUT;
+    let (report, missing) = collect(config, default, now, |request| match &socket {
+        Ok(path) => patiently(Instant::now() + BUSY_TIMEOUT, || {
+            client::request_bounded(path, request.clone(), deadline)
+        }),
+        Err(why) => Err(ClientError::NoSocket(why)),
     });
     let mut text = serde_json::to_string_pretty(&report).expect("a report serializes");
     text.push('\n');
     if json {
-        print!("{text}");
-    } else {
-        let path = file_name(now);
-        if let Err(err) = write(Path::new(&path), &text) {
-            eprintln!("ansage: cannot write {path}: {err}");
+        if let Err(err) = std::io::stdout().write_all(text.as_bytes()) {
+            eprintln!("ansage: cannot write the report: {err}");
             return ExitCode::FAILURE;
         }
-        println!("Report written to {path}");
+    } else {
+        match write_new(Path::new(""), &file_name(now), &text) {
+            Ok(name) => println!("Report written to {name}"),
+            Err(err) => {
+                eprintln!("ansage: cannot write the report here: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
     }
     // With --json, stdout is the report.
     eprintln!(
@@ -644,6 +767,14 @@ pub fn run(socket: Option<PathBuf>, config: Option<&Path>, json: bool) -> ExitCo
     for (err, names) in by_error {
         eprintln!("Unavailable: {}\n  {}", names.join(", "), err.trim_end());
     }
+    if let Some(disk) = &report.sections.config_on_disk {
+        if disk.is_daemons_file == Some(false) {
+            eprintln!("Note: the running ansage uses another config file than --config");
+        }
+        if let Some(problem) = &disk.problem {
+            eprintln!("Note: {problem}");
+        }
+    }
     eprintln!(
         "\nPasswords, descriptions and other free text are left out. Addresses, AS numbers,\n\
          prefixes, filter names and interface names are in it. Review the report before\n\
@@ -652,24 +783,42 @@ pub fn run(socket: Option<PathBuf>, config: Option<&Path>, json: bool) -> ExitCo
     ExitCode::SUCCESS
 }
 
-/// `ansage-report-20261223-181500.json`, UTC.
+/// `ansage-report-20261223-181500`, UTC.
 fn file_name(now: Timestamp) -> String {
     let digits: String = time::format(now)
         .chars()
         .filter(char::is_ascii_digit)
         .collect();
     let (date, time) = digits.split_at(8);
-    format!("ansage-report-{date}-{time}.json")
+    format!("ansage-report-{date}-{time}")
 }
 
-/// A new file only this user can read; never over an existing one.
-fn write(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(text.as_bytes())
+/// A new file only this user can read, never over an existing one: a second
+/// report in the same second gets `-2`. Returns its name.
+fn write_new(dir: &Path, name: &str, text: &str) -> std::io::Result<String> {
+    for i in 1..100 {
+        let name = match i {
+            1 => format!("{name}.json"),
+            i => format!("{name}-{i}.json"),
+        };
+        let path = dir.join(&name);
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path);
+        let mut file = match file {
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            file => file?,
+        };
+        if let Err(err) = file.write_all(text.as_bytes()) {
+            // Half a report would look like a whole one.
+            let _ = std::fs::remove_file(&path);
+            return Err(err);
+        }
+        return Ok(name);
+    }
+    Err(ErrorKind::AlreadyExists.into())
 }
 
 #[cfg(test)]

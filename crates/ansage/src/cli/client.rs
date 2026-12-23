@@ -28,6 +28,9 @@ pub enum ClientError {
     Io(#[from] io::Error),
     #[error("ansage closed the connection without a reply")]
     NoReply,
+    /// Not asked: which socket is not known.
+    #[error("{0}")]
+    NoSocket(&'static str),
     #[error("ansage closed the connection")]
     Closed,
     #[error("unexpected reply: {0}")]
@@ -44,14 +47,34 @@ pub fn request(path: &Path, request: Request) -> Result<serde_json::Value, Clien
 }
 
 /// Like [`request`] for a daemon nobody vouches for: the whole reply has to
-/// come in time and cannot fill the memory.
-pub fn request_bounded(path: &Path, request: Request) -> Result<serde_json::Value, ClientError> {
-    let mut reader = open(path, request)?;
-    let line = read_bounded(&mut reader, Instant::now() + REPLY_TIMEOUT, MAX_REPLY)?;
+/// come before `deadline` and cannot fill the memory.
+pub fn request_bounded(
+    path: &Path,
+    request: Request,
+    deadline: Instant,
+) -> Result<serde_json::Value, ClientError> {
+    let stream = connect_bounded(path, deadline).map_err(|source| ClientError::Connect {
+        path: path.to_owned(),
+        source,
+    })?;
+    let mut reader = send(stream, request)?;
+    let line = read_bounded(&mut reader, deadline, MAX_REPLY)?;
     if line.is_empty() {
         return Err(ClientError::NoReply);
     }
     parse(&line)
+}
+
+/// Connecting blocks once a daemon that hangs has a full backlog, and std has
+/// no timeout for it. The thread that waits ends with the process.
+fn connect_bounded(path: &Path, deadline: Instant) -> io::Result<UnixStream> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_owned();
+    std::thread::spawn(move || {
+        let _ = tx.send(UnixStream::connect(path));
+    });
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
 /// One line, or less at the end of the stream.
@@ -106,6 +129,10 @@ fn open(path: &Path, request: Request) -> Result<BufReader<UnixStream>, ClientEr
         path: path.to_owned(),
         source,
     })?;
+    send(stream, request)
+}
+
+fn send(stream: UnixStream, request: Request) -> Result<BufReader<UnixStream>, ClientError> {
     let timeout = match request {
         Request::ReloadImpact => IMPACT_TIMEOUT,
         _ => REPLY_TIMEOUT,
@@ -200,5 +227,19 @@ mod tests {
         );
         let late = read(b"", true, 1000).unwrap_err();
         assert_eq!(late, io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn connecting_to_a_full_backlog_ends_at_the_deadline() {
+        let path = std::env::temp_dir().join(format!("ansage-full-{}.sock", std::process::id()));
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // SAFETY: only changes the backlog of a socket this test owns.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let deadline = || Instant::now() + Duration::from_millis(100);
+        let first = connect_bounded(&path, deadline());
+        let second = connect_bounded(&path, deadline());
+        std::fs::remove_file(&path).unwrap();
+        assert!(first.is_ok());
+        assert_eq!(second.unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 }

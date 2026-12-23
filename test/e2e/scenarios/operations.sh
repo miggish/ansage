@@ -861,9 +861,12 @@ table = 200'
         fail "sections missing: $(jq -c .unavailable <<<"$out")"
     jq -e '.sections.kernel_routes.table == 200 and .cli_version == .daemon_version' <<<"$out" >/dev/null ||
         fail "kernel or versions: $(jq -c '.sections.kernel_routes' <<<"$out")"
-    jq -e '.sections | [.running_config, .config_on_disk] | all(
+    jq -e '.sections | [.running_config, .config_on_disk.config] | all(
         .neighbor[0].description == "<removed>" and .neighbor[1].password == "<removed>")' <<<"$out" >/dev/null ||
         fail "the configs do not say what was removed"
+    jq -e '.sections.config_on_disk.is_daemons_file' <<<"$out" >/dev/null || fail "not the daemon's config file"
+    jq -e '.sections.events.events | any(.reason == "notification received: cease (6/2) <removed>")' <<<"$out" >/dev/null ||
+        fail "events: $(jq -c '.sections.events.events' <<<"$out")"
     jq -e '.sections.neighbors[0].status.last_down.notification | .code == 6 and .subcode == 2 and
         .shutdown_text == "<removed>"' <<<"$out" >/dev/null || fail "last_down: $(jq -c '.sections.neighbors[0].status' <<<"$out")"
 

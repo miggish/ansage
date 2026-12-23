@@ -134,6 +134,7 @@ pub(super) async fn answer_user(
             // The client can be in another directory.
             let path = ctx.config_path.as_ref();
             let path = path.and_then(|path| std::path::absolute(path).ok());
+            let path = path.as_deref().and_then(std::path::Path::to_str);
             Ok(serde_json::json!({"path": path, "config": config}))
         }
         Request::ReloadPreview => reload(ctx, ReloadAction::Preview).await,
@@ -399,7 +400,8 @@ pub(super) async fn restart(
     }
     let report = serde_json::json!({
         "started": ctx.started,
-        "config": ctx.config_path,
+        // JSON has no other bytes than text, and `json!` would panic.
+        "config": ctx.config_path.as_deref().and_then(std::path::Path::to_str),
         "supervised": supervised,
         "restart_time": restart_time,
         "neighbors": neighbors,

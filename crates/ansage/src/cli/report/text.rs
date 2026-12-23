@@ -128,7 +128,7 @@ const DAEMON_ERRORS: [&str; 10] = [
     "the RIB did not answer within N s",
     "the FIB is not running",
     "the FIB did not answer within N s",
-    "too many clients",
+    crate::control::TOO_MANY,
     crate::control::BUSY,
     crate::control::NO_KERNEL,
 ];
@@ -165,8 +165,14 @@ impl FromStr for DownText {
 
     fn from_str(text: &str) -> Result<Self, ()> {
         let after = |head: &&str| {
+            // "connection closed" is no "connect".
             let rest = text.strip_prefix(*head)?;
-            Some((head.to_string(), rest.strip_prefix(": ").unwrap_or(rest)))
+            let detail = if rest.is_empty() {
+                ""
+            } else {
+                rest.strip_prefix(": ")?
+            };
+            Some((head.to_string(), detail))
         };
         let (head, detail) = if let Some((head, rest)) = SOCKET.iter().find_map(after) {
             (head, socket_error(rest))
@@ -283,6 +289,14 @@ mod tests {
     fn down_texts_keep_only_what_is_known() {
         for (text, want) in [
             ("stopped", "stopped"),
+            ("connection closed", "connection closed"),
+            ("graceful restart", "graceful restart"),
+            ("administrative: cease (6/4)", "administrative: cease (6/4)"),
+            (
+                "notification sent: cease (6/3)",
+                "notification sent: cease (6/3)",
+            ),
+            ("connected to SECRET", "<removed>"),
             ("connect: connect timed out", "connect: connect timed out"),
             (
                 "connect: Connection refused (os error 111)",
