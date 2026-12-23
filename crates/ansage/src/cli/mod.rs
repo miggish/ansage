@@ -148,7 +148,12 @@ pub enum Command {
     /// versions, config, neighbors, recent events. Without passwords and
     /// free text; it is not sent anywhere. Also works when ansage is not
     /// running. With --json, print it instead.
-    Report,
+    Report {
+        /// Replace addresses, prefixes, AS numbers and the names of filters
+        /// and interfaces by made-up ones, the same way in the whole report.
+        #[arg(long)]
+        anonymize: bool,
+    },
     /// Restart ansage (e.g. after installing a new binary) while
     /// neighbors with Graceful Restart keep our routes: checks the new
     /// binary and the config, ends the sessions, exits with status 75 (the
@@ -398,7 +403,7 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
             };
             upgrade::run(socket, json, &options)
         }
-        Command::Report => unreachable!("handled before the socket"),
+        Command::Report { .. } => unreachable!("handled before the socket"),
         Command::Check => unreachable!("handled before the socket"),
         Command::Test(args) => test::live(socket, json, &args),
         Command::DebugCrash => call(socket, json, Request::Crash, |_| String::new()),

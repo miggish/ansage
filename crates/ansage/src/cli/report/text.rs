@@ -1,12 +1,15 @@
 //! Text from the daemon that may go into a report: only what can be checked
 //! or written again from numbers.
 
-use std::{fmt::Display, io, marker::PhantomData, str::FromStr};
+use std::{fmt::Display, io, marker::PhantomData, net::SocketAddr, str::FromStr};
 
 use ansage_bgp::wire::Notification;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::config::REMOVED;
+use crate::{
+    anonymize::{Anonymize, Anonymizer},
+    config::REMOVED,
+};
 
 /// Text that `T` can read, written again from the result. Anything else
 /// becomes `<removed>`.
@@ -19,6 +22,16 @@ impl<T: FromStr + Display> Checked<T> {
             .parse::<T>()
             .map_or_else(|_| REMOVED.into(), |value| value.to_string());
         Self(text, PhantomData)
+    }
+}
+
+impl<T: FromStr + Display + Anonymize> Anonymize for Checked<T> {
+    fn anonymize(&mut self, with: &mut Anonymizer) {
+        // Else it is `<removed>`.
+        if let Ok(mut value) = self.0.parse::<T>() {
+            value.anonymize(with);
+            self.0 = value.to_string();
+        }
     }
 }
 
@@ -105,6 +118,15 @@ impl FromStr for Interface {
 impl Display for Interface {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+impl Anonymize for Interface {
+    fn anonymize(&mut self, with: &mut Anonymizer) {
+        // `<removed>` could be a name, too.
+        if self.0 != REMOVED {
+            self.0 = with.interface(&self.0);
+        }
     }
 }
 
@@ -236,7 +258,21 @@ fn notification(text: &str) -> Option<String> {
 }
 
 /// A line of `issues` in the reply to `doctor`.
-pub struct Issue(String);
+pub enum Issue {
+    Kernel { failed: u64, unresolved: u64 },
+    Neighbor(SocketAddr, &'static str),
+}
+
+const NEIGHBOR_ISSUES: [&str; 8] = [
+    "is missing from the RIB",
+    "exceeded its prefix limit",
+    "is still synchronizing",
+    "is Idle",
+    "is Active",
+    "is Connect",
+    "is OpenSent",
+    "is OpenConfirm",
+];
 
 impl FromStr for Issue {
     type Err = ();
@@ -246,34 +282,37 @@ impl FromStr for Issue {
             let (failed, unresolved) = text
                 .strip_prefix("Kernel routes failed ")?
                 .split_once(", unresolved ")?;
-            let (failed, unresolved): (u64, u64) = (failed.parse().ok()?, unresolved.parse().ok()?);
-            Some(format!(
-                "Kernel routes failed {failed}, unresolved {unresolved}"
-            ))
+            Some(Self::Kernel {
+                failed: failed.parse().ok()?,
+                unresolved: unresolved.parse().ok()?,
+            })
         };
         let neighbor = || {
             let (address, problem) = text.split_once(' ')?;
-            let address: std::net::SocketAddr = address.parse().ok()?;
-            let known = [
-                "is missing from the RIB",
-                "exceeded its prefix limit",
-                "is still synchronizing",
-                "is Idle",
-                "is Active",
-                "is Connect",
-                "is OpenSent",
-                "is OpenConfirm",
-            ];
-            let problem = known.iter().find(|k| **k == problem)?;
-            Some(format!("{address} {problem}"))
+            let problem = NEIGHBOR_ISSUES.iter().find(|known| **known == problem)?;
+            Some(Self::Neighbor(address.parse().ok()?, problem))
         };
-        kernel().or_else(neighbor).map(Self).ok_or(())
+        kernel().or_else(neighbor).ok_or(())
     }
 }
 
 impl Display for Issue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            Self::Kernel { failed, unresolved } => {
+                write!(f, "Kernel routes failed {failed}, unresolved {unresolved}")
+            }
+            Self::Neighbor(address, problem) => write!(f, "{address} {problem}"),
+        }
+    }
+}
+
+impl Anonymize for Issue {
+    fn anonymize(&mut self, with: &mut Anonymizer) {
+        match self {
+            Self::Kernel { .. } => {}
+            Self::Neighbor(address, _) => address.anonymize(with),
+        }
     }
 }
 

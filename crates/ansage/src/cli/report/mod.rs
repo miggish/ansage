@@ -25,6 +25,7 @@ use serde_json::Value;
 
 use super::client::{self, ClientError};
 use crate::{
+    anonymize::{Anonymize, Anonymizer, anonymize},
     config::{
         Config, ConfigError, DEFAULT_CONTROL_SOCKET, ExportPolicy, ImportPolicy, NeighborRole,
         REMOVED, Removed, SharedConfig,
@@ -37,6 +38,9 @@ use crate::{
     peer::status::Timestamp,
 };
 use text::{Checked, DownText, Interface, Issue, Release, Word};
+
+const NOTE: &str = "Values shown as <removed> were set and are left out. Times are in milliseconds since 1970 (UTC).";
+const MADE_UP: &str = "Addresses, prefixes, AS numbers, filter names and interface names are made up, the same way in the whole report. They belong to nobody involved.";
 
 /// Raised when a field changes its meaning or goes away.
 const SCHEMA_VERSION: u32 = 1;
@@ -58,7 +62,9 @@ pub struct Report {
     cli_version: &'static str,
     /// None: there is no summary.
     daemon_version: Option<Checked<Release>>,
-    note: &'static str,
+    /// Addresses, AS numbers and names are made up.
+    anonymized: bool,
+    note: String,
     /// Not in the report: free text cannot be redacted reliably.
     log_command: &'static str,
     /// Sections that are null, and why.
@@ -404,6 +410,180 @@ impl Event {
     }
 }
 
+anonymize!(Sections {
+    replace: [
+        running_config,
+        config_on_disk,
+        summary,
+        doctor,
+        neighbors,
+        kernel_routes,
+        events
+    ],
+    asn: [],
+    keep: [system, reload],
+});
+
+anonymize!(OnDisk {
+    replace: [config],
+    asn: [],
+    keep: [source, is_daemons_file, problem],
+});
+
+anonymize!(Summary {
+    replace: [router_id, announce, leases, managed, drained_prefixes],
+    asn: [asn],
+    keep: [version, started, now, rib, drained],
+});
+
+anonymize!(Lease {
+    replace: [prefix],
+    asn: [],
+    keep: [remaining_seconds],
+});
+
+anonymize!(Managed {
+    replace: [prefix],
+    asn: [],
+    keep: [announced],
+});
+
+anonymize!(Drained {
+    replace: [prefix],
+    asn: [],
+    keep: [since],
+});
+
+anonymize!(Doctor {
+    replace: [issues, hints],
+    asn: [],
+    keep: [healthy, peers, disabled],
+});
+
+anonymize!(Hint {
+    replace: [neighbor, prefixes],
+    asn: [],
+    keep: [id, family, rejected, reason],
+});
+
+anonymize!(Neighbor {
+    replace: [neighbor, status],
+    asn: [],
+    keep: [counters, rib],
+});
+
+anonymize!(Configured {
+    replace: [address, import, export],
+    asn: [asn],
+    keep: [
+        id,
+        description,
+        role,
+        default_route,
+        max_prefixes_ipv4,
+        max_prefixes_ipv6,
+        tcp_md5,
+        ttl_security,
+        graceful_restart,
+    ],
+});
+
+anonymize!(Status {
+    replace: [local, session],
+    asn: [],
+    keep: [
+        state,
+        since,
+        last_down,
+        last_error,
+        backoff_ms,
+        next_connect,
+        disabled
+    ],
+});
+
+anonymize!(Session {
+    replace: [bgp_id],
+    asn: [asn],
+    keep: [
+        hold_time,
+        families,
+        route_refresh,
+        four_octet_as,
+        extended_message,
+        extended_next_hop,
+        ibgp,
+        graceful_restart,
+        peer_graceful_restart,
+        peer_role,
+    ],
+});
+
+anonymize!(KernelStatus {
+    replace: [next_hops],
+    asn: [],
+    keep: [
+        table,
+        metric,
+        resolve_via_default,
+        installed_ipv4,
+        installed_ipv6,
+        failed,
+        unresolved,
+        shadowed,
+        adopted,
+        errors,
+    ],
+});
+
+anonymize!(NextHop {
+    replace: [address, link_local, link_dev, via, dev],
+    asn: [],
+    keep: [id, routes],
+});
+
+anonymize!(Events {
+    replace: [events],
+    asn: [],
+    keep: [started, now, more, deleted_before],
+});
+
+anonymize!(Event {
+    replace: [prefix, neighbor],
+    asn: [],
+    keep: [
+        seq,
+        at,
+        kind,
+        neighbor_id,
+        state,
+        action,
+        source,
+        user,
+        reason,
+        gap,
+        before,
+        started
+    ],
+});
+
+impl Anonymize for Report {
+    fn anonymize(&mut self, with: &mut Anonymizer) {
+        self.sections.anonymize(with);
+        self.anonymized = true;
+        self.note = format!("{NOTE} {MADE_UP}");
+    }
+}
+
+impl Anonymize for KernelRoutes {
+    fn anonymize(&mut self, with: &mut Anonymizer) {
+        match self {
+            Self::Off { .. } => {}
+            Self::On(status) => status.anonymize(with),
+        }
+    }
+}
+
 /// Why a section is missing: `shared` goes into the report, `full` only to
 /// the terminal.
 struct Unavailable {
@@ -645,7 +825,8 @@ fn collect(
         generated_at: time::format(now).replacen(' ', "T", 1),
         cli_version: env!("CARGO_PKG_VERSION"),
         daemon_version: sections.summary.as_ref().map(|s| s.version.clone()),
-        note: "Values shown as <removed> were set and are left out. Times are in milliseconds since 1970 (UTC).",
+        anonymized: false,
+        note: NOTE.into(),
         log_command: "journalctl -u ansage --since '1 hour ago'",
         unavailable: missing.shared,
         sections,
@@ -724,17 +905,32 @@ fn patiently(deadline: Instant, ask: impl Fn() -> Answer) -> Answer {
     }
 }
 
-pub fn run(socket: Option<PathBuf>, config: Option<&Path>, json: bool) -> ExitCode {
+pub fn run(
+    socket: Option<PathBuf>,
+    config: Option<&Path>,
+    json: bool,
+    anonymize: bool,
+) -> ExitCode {
+    let anonymizer = match anonymize.then(Anonymizer::new).transpose() {
+        Ok(anonymizer) => anonymizer,
+        Err(err) => {
+            eprintln!("ansage: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let socket = socket_path(socket, config);
     let default = socket.as_deref() == Ok(Path::new(DEFAULT_CONTROL_SOCKET));
     let now = Timestamp::now();
     let deadline = Instant::now() + TIMEOUT;
-    let (report, missing) = collect(config, default, now, |request| match &socket {
+    let (mut report, missing) = collect(config, default, now, |request| match &socket {
         Ok(path) => patiently(Instant::now() + BUSY_TIMEOUT, || {
             client::request_bounded(path, request.clone(), deadline)
         }),
         Err(why) => Err(ClientError::NoSocket(why)),
     });
+    if let Some(mut anonymizer) = anonymizer {
+        report.anonymize(&mut anonymizer);
+    }
     let mut text = serde_json::to_string_pretty(&report).expect("a report serializes");
     text.push('\n');
     if json {
@@ -776,9 +972,16 @@ pub fn run(socket: Option<PathBuf>, config: Option<&Path>, json: bool) -> ExitCo
         }
     }
     eprintln!(
-        "\nPasswords, descriptions and other free text are left out. Addresses, AS numbers,\n\
-         prefixes, filter names and interface names are in it. Review the report before\n\
-         sharing it."
+        "\nPasswords, descriptions and other free text are left out. {}\n\
+         Review the report before sharing it.",
+        if anonymize {
+            "Addresses, AS numbers,\n\
+             prefixes, filter names and interface names are replaced by made-up ones. How your\n\
+             network is built can still be seen."
+        } else {
+            "Addresses, AS numbers,\n\
+             prefixes, filter names and interface names are in it; --anonymize replaces them."
+        }
     );
     ExitCode::SUCCESS
 }

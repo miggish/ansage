@@ -870,6 +870,14 @@ table = 200'
     jq -e '.sections.neighbors[0].status.last_down.notification | .code == 6 and .subcode == 2 and
         .shutdown_text == "<removed>"' <<<"$out" >/dev/null || fail "last_down: $(jq -c '.sections.neighbors[0].status' <<<"$out")"
 
+    # Made up, but the same everywhere.
+    out=$(on srv-c ansage --json report --anonymize 2>/dev/null) || fail "report --anonymize failed"
+    ! grep -q '10\.201\.0\.' <<<"$out" || fail "not replaced: $(grep '10\.201\.0\.' <<<"$out")"
+    jq -e '.anonymized and .unavailable == {} and (.sections |
+        .running_config == .config_on_disk.config and .running_config.asn == .summary.asn and
+        .neighbors[0].neighbor.address == "\(.running_config.neighbor[0].address):179")' <<<"$out" >/dev/null ||
+        fail "anonymized: $(jq -c '.sections | [.running_config, .summary]' <<<"$out")"
+
     # Another socket: like a daemon that is not running.
     out=$(on srv-c ansage --json --socket /nonexistent report 2>/dev/null) || fail "report failed without a daemon"
     jq -e '.unavailable | del(.config_on_disk) | keys ==
