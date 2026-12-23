@@ -63,7 +63,7 @@ fn ago(text: &str) -> Option<u64> {
 }
 
 /// Digits only: `parse` alone would take a sign.
-fn number(text: &str) -> Option<u64> {
+pub(super) fn number(text: &str) -> Option<u64> {
     let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     digits.then(|| text.parse().ok()).flatten()
 }

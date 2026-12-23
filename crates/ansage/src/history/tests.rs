@@ -9,6 +9,10 @@ fn up() -> Data {
     }
 }
 
+fn newest(log: &Log, filter: &Filter, limit: usize) -> Batch {
+    log.newest(filter, limit, Cursor::default(), log.end(), [false; 2])
+}
+
 fn seqs(batch: &Batch) -> Vec<u64> {
     batch
         .items
@@ -126,7 +130,7 @@ fn learned_routes_do_not_push_out_other_events() {
         log.record_route(p("203.0.113.0/24"), Some(1), || Data::Lost("test"));
     }
     log.record(None, Some(1), up());
-    let all = log.newest(&Filter::default(), 100, Cursor::default());
+    let all = newest(&log, &Filter::default(), 100);
     // The gap comes where the lost events were, not at the start.
     assert_eq!(seqs(&all), [1, 99, 100, 101, 102]);
     assert!(
@@ -145,7 +149,7 @@ fn learned_routes_do_not_push_out_other_events() {
         kinds: vec![Kind::Neighbor],
         ..Filter::default()
     };
-    assert_eq!(log.newest(&filter, 100, Cursor::default()).items.len(), 2);
+    assert_eq!(newest(&log, &filter, 100).items.len(), 2);
     let mut cursor = Cursor {
         events: 0,
         routes: 0,
@@ -164,9 +168,9 @@ fn newest_keeps_the_order_and_says_when_there_is_more() {
         log.record(Some(p("192.0.2.0/24")), None, Data::Lost("a"));
         log.record_route(p("2001:db8::/32"), Some(i), || Data::Lost("b"));
     }
-    let batch = log.newest(&Filter::default(), 4, Cursor::default());
+    let batch = newest(&log, &Filter::default(), 4);
     assert_eq!((seqs(&batch), batch.more), (vec![3, 4, 5, 6], true));
-    let batch = log.newest(&Filter::default(), 6, Cursor::default());
+    let batch = newest(&log, &Filter::default(), 6);
     assert_eq!((seqs(&batch).len(), batch.more), (6, false));
 }
 
@@ -177,15 +181,9 @@ fn a_smaller_limit_drops_the_oldest() {
         log.record(None, Some(1), up());
     }
     log.set_limits(2, 0);
-    assert_eq!(
-        seqs(&log.newest(&Filter::default(), 100, Cursor::default())),
-        [9, 10]
-    );
+    assert_eq!(seqs(&newest(&log, &Filter::default(), 100)), [9, 10]);
     log.record_route(p("192.0.2.0/24"), None, || Data::Lost("off"));
-    assert_eq!(
-        seqs(&log.newest(&Filter::default(), 100, Cursor::default())),
-        [9, 10]
-    );
+    assert_eq!(seqs(&newest(&log, &Filter::default(), 100)), [9, 10]);
 }
 
 #[test]
@@ -274,10 +272,10 @@ fn a_gap_within_the_millisecond_of_since_is_shown() {
             since: Some(Timestamp(since)),
             ..Filter::default()
         };
-        let items = log.newest(&filter, 100, Cursor::default()).items;
+        let items = newest(&log, &filter, 100).items;
         items.iter().any(|i| matches!(i, Item::Gap(_)))
     };
-    let Item::Event(first) = &log.newest(&Filter::default(), 3, Cursor::default()).items[1] else {
+    let Item::Event(first) = &newest(&log, &Filter::default(), 3).items[1] else {
         panic!();
     };
     assert!(ask(first.at.0));
@@ -297,7 +295,7 @@ fn a_query_during_a_table_load_accounts_for_every_event() {
         scope.spawn(|| load(300_000));
         for _ in 0..5 {
             let end = log.end().routes;
-            let batch = log.newest(&Filter::default(), usize::MAX, Cursor::default());
+            let batch = newest(&log, &Filter::default(), usize::MAX);
             let seqs = seqs(&batch);
             assert!(seqs.is_sorted());
             let missing = match batch.items.first() {

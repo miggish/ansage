@@ -81,6 +81,7 @@ export interface HistoryReply {
     started: number;
     now: number;
     more: boolean;
+    next: string | null;
     deleted_before: number | null;
     events: Array<(EventJson | GapJson | StartJson)>;
 }

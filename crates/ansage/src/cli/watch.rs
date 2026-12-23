@@ -6,6 +6,7 @@ use std::{
     process::ExitCode,
 };
 
+use clap::ValueEnum;
 use serde_json::Value;
 
 use super::{
@@ -13,7 +14,8 @@ use super::{
     show::{as_path, list, text},
 };
 use crate::{
-    control::proto::{Request, WatchRequest},
+    config::DEFAULT_CONTROL_SOCKET,
+    control::proto::{HistoryRequest, Request, WatchRequest},
     history::time,
     peer::status::Timestamp,
 };
@@ -52,10 +54,10 @@ fn header(summary: &Value) -> String {
 }
 
 /// Reply to `history`.
-pub(super) fn history(v: &Value) -> String {
+pub(super) fn history(v: &Value, socket: &Path, request: &HistoryRequest) -> String {
     let mut out = String::new();
     if v["more"] == true {
-        out.push_str("-- older events left out, see --limit --\n");
+        out.push_str("-- older events left out, see the last line --\n");
     }
     if let Some(before) = v["deleted_before"].as_u64() {
         let before = time::format(Timestamp(before));
@@ -71,7 +73,58 @@ pub(super) fn history(v: &Value) -> String {
     if events.is_empty() {
         out.push_str("No events.\n");
     }
+    if let Some(next) = v["next"].as_str() {
+        let now = Timestamp(v["now"].as_u64().unwrap_or(0));
+        let command = next_page(socket, request, now, next);
+        out.push_str(&format!("-- older events: {command} --\n"));
+    }
     out
+}
+
+/// The command for the page before, to copy into a shell.
+fn next_page(socket: &Path, request: &HistoryRequest, now: Timestamp, next: &str) -> String {
+    let HistoryRequest {
+        prefix,
+        neighbor,
+        kinds,
+        since,
+        until,
+        limit,
+        before: _,
+    } = request;
+    let mut args = vec!["ansage".to_string()];
+    let mut option = |name: &str, value: Option<String>| {
+        args.extend(value.map(|v| format!("{name}{}", quote(&v))));
+    };
+    let other = (socket != Path::new(DEFAULT_CONTROL_SOCKET)).then(|| socket.display().to_string());
+    option("--socket ", other);
+    option("", Some("history".into()));
+    option("", prefix.clone());
+    option("--neighbor ", neighbor.clone());
+    let kinds: Vec<_> = kinds
+        .iter()
+        .filter_map(|kind| Some(kind.to_possible_value()?.get_name().to_string()))
+        .collect();
+    option("--type ", (!kinds.is_empty()).then(|| kinds.join(",")));
+    // "10m" would mean another time by then.
+    let fixed = |text: &String| match time::parse(text, now) {
+        Ok(at) => time::format(at),
+        Err(_) => text.clone(),
+    };
+    option("--since ", since.as_ref().map(fixed));
+    option("--until ", until.as_ref().map(fixed));
+    option("--limit ", limit.map(|n| n.to_string()));
+    option("--before ", Some(next.into()));
+    args.join(" ")
+}
+
+/// For a POSIX shell, if it needs to be.
+fn quote(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:,@%+=".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.into();
+    }
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// One event, or the gap in place of missing ones.
@@ -148,4 +201,47 @@ fn lines_and_gaps() {
         event(&serde_json::json!({"gap": 7, "routes": true, "before": 0})),
         "-- 7 learned-route events missing before 1970-01-01 00:00:00Z --"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::history::Kind;
+
+    #[test]
+    fn the_last_line_is_the_command_for_the_page_before() {
+        let page = |next: Option<&str>| {
+            json!({
+                "now": 1_798_049_700_000_u64, "more": next.is_some(), "next": next,
+                "deleted_before": null, "events": [],
+            })
+        };
+        let default = Path::new(DEFAULT_CONTROL_SOCKET);
+        let mut request = HistoryRequest::default();
+        let text = history(&page(None), default, &request);
+        assert!(!text.contains("--before"), "{text}");
+        let text = history(&page(Some("1-7")), default, &request);
+        let last = text.lines().last().unwrap();
+        assert_eq!(last, "-- older events: ansage history --before 1-7 --");
+
+        request = HistoryRequest {
+            prefix: Some("2001:db8::/32".into()),
+            neighbor: Some("it's".into()),
+            kinds: vec![Kind::Announce, Kind::Withdraw],
+            since: Some("15m".into()),
+            until: Some("2026-12-23 18:14".into()),
+            limit: Some(5),
+            before: Some("1-9".into()),
+        };
+        let text = history(&page(Some("1-7.2r")), Path::new("/run/my socket"), &request);
+        let last = text.lines().last().unwrap();
+        assert_eq!(
+            last,
+            "-- older events: ansage --socket '/run/my socket' history 2001:db8::/32 \
+             --neighbor 'it'\\''s' --type announce,withdraw --since '2026-12-23 18:00:00Z' \
+             --until '2026-12-23 18:14:00Z' --limit 5 --before 1-7.2r --"
+        );
+    }
 }

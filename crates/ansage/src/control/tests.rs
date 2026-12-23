@@ -880,6 +880,20 @@ async fn history_over_the_socket_and_http() {
     assert!(error(&ask(r#"{"cmd":"history","since":"soon"}"#).await).contains("soon"));
     assert!(error(&ask(r#"{"cmd":"history","prefix":"x"}"#).await).contains("prefix"));
 
+    // Page by page over both, with the filters of the first.
+    let next = two["ok"]["next"].as_str().unwrap();
+    let request = format!(
+        r#"{{"cmd":"history","types":["withdraw","announce"],"limit":1,"before":"{next}"}}"#
+    );
+    let page = ask(&request).await;
+    assert_eq!(types(&page["ok"]["events"]), ["start", "announce"]);
+    assert_eq!(page["ok"]["next"], Value::Null);
+    let target = format!("/api/history?type=withdraw,announce&limit=1&before={next}");
+    let (_, _, body) = crate::http::route(&ctx, "GET", &target).await;
+    let reply: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(reply["events"], page["ok"]["events"]);
+    assert!(error(&ask(r#"{"cmd":"history","before":"x"}"#).await).contains("before \"x\""));
+
     // The same over HTTP, without the user.
     let (status, _, body) = crate::http::route(
         &ctx,
@@ -891,7 +905,7 @@ async fn history_over_the_socket_and_http() {
     let reply: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(reply["events"][1]["reason"], "disk full");
     assert!(reply["events"][1].get("user").is_none());
-    for bad in ["type=nope", "limit=x", "foo=1", "since=soon"] {
+    for bad in ["type=nope", "limit=x", "foo=1", "since=soon", "before=x"] {
         let (status, _, _) = crate::http::route(&ctx, "GET", &format!("/api/history?{bad}")).await;
         assert_eq!(status, "400 Bad Request", "{bad}");
     }

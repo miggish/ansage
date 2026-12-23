@@ -80,6 +80,7 @@ pub(super) async fn history(
             since: time(&request.since)?,
             until: time(&request.until)?,
         },
+        before: request.before.as_deref().map(str::parse).transpose()?,
         addresses,
         limit: request.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_EVENTS),
         private,
@@ -103,6 +104,7 @@ pub(super) async fn history(
         started: ctx.started,
         now,
         more: past.more,
+        next: past.next.map(|next| next.to_string()),
         deleted_before: past.deleted_before,
         events: past.items,
     })
