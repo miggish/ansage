@@ -48,7 +48,7 @@ lease information as the HTTP summary. With `announce_managed`, a line such as
 `Health-managed: 1 of 2 announced, withdrawn: 2001:db8:1::/48` follows.
 
 ```txt
-ansage 0.8.0, AS 64500, router ID 203.0.113.1, up 4.0s
+ansage 0.9.0, AS 64500, router ID 203.0.113.1, up 4.0s
 RIB: 2 IPv4 and 2 IPv6 prefixes, 3 attribute sets
 Announcing: 192.0.2.0/24 2001:db8:1::/48
 
@@ -109,7 +109,7 @@ without `metrics_listen`.
 
 ```txt
 $ ansage watch
-ansage 0.8.0, AS 64500, 1 of 2 neighbors established
+ansage 0.9.0, AS 64500, 1 of 2 neighbors established
 2026-12-22 14:03:22Z  neighbor  10.0.0.1  Idle: notification received: cease (6/2) "maintenance"
 2026-12-22 14:05:10Z  neighbor  10.0.0.1  Established
 2026-12-22 14:06:31Z  withdraw  192.0.2.0/24  by control, user 1000: disk full
