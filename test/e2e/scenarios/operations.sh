@@ -709,6 +709,7 @@ scn_O17() {
     if on srv-c ansage confirm; then fail "confirmed a different file"; fi
     srv_c_conf o17 announce="$candidate"
     compose kill -s KILL srv-c
+    wait_until 10 stopped srv-c
     server_start srv-c
     wait_until 20 prefix_absent "$p"
     on srv-c ansage reload --status --json | jq -e '

@@ -27,6 +27,11 @@ info() { printf '    %s\n' "$*" >&2; }
 # Fails the current scenario (each scenario runs in its own subshell).
 fail() {
     printf '%s    FAIL: %s%s\n' "$C_RED" "$*" "$C_OFF" >&2
+    # Not in a check that wait_until repeats: that runs in a deeper subshell.
+    if [ "${SCN_SUBSHELL:-}" = "$BASH_SUBSHELL" ]; then
+        SCN_SUBSHELL=
+        scenario_failed || true
+    fi
     exit 1
 }
 
@@ -99,6 +104,7 @@ state_of() {
     [ -n "$c" ] && "$E2E_ENGINE" inspect -f "{{.State.$2}}" "$c" 2>/dev/null
 }
 running() { [ "$(state_of "$1" Running)" = true ]; }
+stopped() { [ "$(state_of "$1" Running)" = false ]; }
 
 frr() {
     local router=$1
