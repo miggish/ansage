@@ -72,16 +72,22 @@ jobs:
     with:
       proposed_version: ${{ needs.plan.outputs.version }}
 
+  build:
+    needs: plan
+    uses: ./.github/workflows/release-build.yml
+    with:
+      proposed_version: ${{ needs.plan.outputs.version }}
+
   summary:
     if: always()
-    needs: [plan, checks]
+    needs: [plan, checks, build]
     runs-on: ubuntu-24.04
     steps:
-      - run: echo "Plan and locked metadata ${{ needs.plan.result }}, proposed tree CI ${{ needs.checks.result }}" >> "$GITHUB_STEP_SUMMARY"
+      - run: echo "Plan and locked metadata ${{ needs.plan.result }}, proposed tree CI ${{ needs.checks.result }}, release build ${{ needs.build.result }}" >> "$GITHUB_STEP_SUMMARY"
 
   write:
     if: github.ref == 'refs/heads/main' && !inputs.dry_run
-    needs: [plan, checks]
+    needs: [plan, checks, build]
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.plan.outputs.version }}

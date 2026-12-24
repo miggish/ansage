@@ -9,8 +9,10 @@ In GitHub Actions, choose **Trigger Release**, select `main` and choose
 **Patch**, **Minor** or **Major**. Choose **Stable** or **Release Candidate**.
 Leave **Dry run** checked at first to review the proposed version and the
 diff for `Cargo.toml`, `Cargo.lock` and `test/fuzz/Cargo.lock`. The workflow
-runs CI and the default FRR/BIRD scenarios against that proposed version. A
-dry run ends there, without requesting an App token or changing Git refs.
+runs CI and the default FRR/BIRD scenarios against that proposed version, and
+builds and tests the release files for both architectures. If any of this
+fails, no tag is created. A dry run ends there, without requesting an App
+token or changing Git refs.
 
 For a real release, clear **Dry run**. The workflow rechecks `main` and the
 version plan, then verifies the signature, author, message, tree and parent
@@ -65,6 +67,10 @@ The test uses no external peers. The Graceful Restart and kernel scenarios
 in the [interoperability suite](/docs/development/e2e) cover forwarding.
 
 ## Release job
+
+The files are built twice: for the proposed version before the tag exists, and
+again from the tag, so that the attestation names it. Publication can still
+fail after tagging, for example when GitHub has a problem.
 
 A version tag must match the workspace version. Each native runner builds
 a locked musl binary and tests an upgrade from the closest reachable

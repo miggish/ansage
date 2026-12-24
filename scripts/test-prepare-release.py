@@ -49,6 +49,8 @@ class ReleasePlan(unittest.TestCase):
         for operation in ["create-github-app-token", "secrets.", "write-release.sh", "git push"]:
             self.assertNotIn(operation, read)
         self.assertIn("&& !inputs.dry_run\n", write.split("steps:")[0])
+        # A tag cannot be taken back, so everything that can fail comes before it.
+        self.assertIn("needs: [plan, checks, build]\n", write.split("steps:")[0])
         # Publishing takes a deliberate click.
         dry_run = read.split("      dry_run:")[1].split("\npermissions:")[0]
         self.assertIn("default: true", dry_run)
