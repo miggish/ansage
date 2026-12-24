@@ -12,10 +12,10 @@ export const repoUrl = `https://github.com/${gitConfig.user}/${gitConfig.repo}`;
 
 // the latest release, shown in the banner and on the home page
 export const release = {
-	version: "v0.8.0",
-	url: `${repoUrl}/releases/tag/v0.8.0`,
+	version: "v0.9.0",
+	url: `${repoUrl}/releases/tag/v0.9.0`,
 	// what is new, for the banner
-	highlights: "route history and live events",
+	highlights: "reload previews and diagnostic reports",
 };
 
 // miggi runs ansage (AS218222) and publishes it; the footer links there
