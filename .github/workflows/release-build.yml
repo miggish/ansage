@@ -1,0 +1,102 @@
+# Builds, tests and packages the release files, without publishing anything.
+# Trigger Release runs it for the proposed version before it creates the tag,
+# and the release workflow again for the tag.
+name: release-build
+
+on:
+  workflow_call:
+    inputs:
+      proposed_version:
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      # A failure on one architecture says nothing about the other.
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: inputs.proposed_version != ''
+        env:
+          VERSION: ${{ inputs.proposed_version }}
+        run: |
+          python3 scripts/prepare-release.py --apply "$VERSION"
+          git add -u # later steps check that nothing else changes
+      - name: Version matches Cargo.toml
+        env:
+          VERSION: ${{ inputs.proposed_version }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-rc\.[1-9][0-9]*)?$ ]]
+          expected=${VERSION:+v$VERSION}
+          expected=${expected:-${GITHUB_REF_NAME#release-check/}}
+          [ "v$version" = "$expected" ] || { echo "expected $expected, Cargo.toml $version"; exit 1; }
+      - name: Toolchain
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq musl-tools
+          rustup toolchain install stable --profile minimal --target ${{ matrix.arch }}-unknown-linux-musl
+      - name: Test
+        run: cargo test --release --locked
+      - name: Build
+        run: |
+          cargo build --release --locked --bin ansage --target ${{ matrix.arch }}-unknown-linux-musl
+          cp target/${{ matrix.arch }}-unknown-linux-musl/release/ansage ansage-${{ matrix.arch }}-linux-musl
+          ./ansage-${{ matrix.arch }}-linux-musl --version
+      - name: Upgrade from the preceding release
+        timeout-minutes: 15
+        env:
+          # A proposed version has no commit yet; HEAD can be the last release.
+          BEFORE: ${{ inputs.proposed_version != '' && 'HEAD' || 'HEAD^' }}
+        run: |
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$BEFORE")
+          echo "Testing upgrade from $previous"
+          mkdir previous
+          git archive "$previous" Cargo.toml Cargo.lock crates | tar -x -C previous
+          target=${{ matrix.arch }}-unknown-linux-musl
+          (cd previous && cargo build --release --locked --target "$target" --bin ansage)
+          timeout 45 bash test/upgrade.sh "previous/target/$target/release/ansage" ansage-${{ matrix.arch }}-linux-musl
+          timeout 60 bash test/upgrade-github.sh ansage-${{ matrix.arch }}-linux-musl
+      - name: Inventory the target dependencies
+        run: |
+          cargo install cargo-cyclonedx --locked --version 0.5.10
+          bash dist/sbom.sh ${{ matrix.arch }}
+          git diff --exit-code -- Cargo.lock
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ansage-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            ansage-${{ matrix.arch }}-linux-musl
+            ansage-${{ matrix.arch }}-linux-musl.cdx.json
+
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ansage-*
+          path: out
+          merge-multiple: true
+      - name: Verify release assets
+        run: bash dist/assets.sh out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: out/*
+          if-no-files-found: error
