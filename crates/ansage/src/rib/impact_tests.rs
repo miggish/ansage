@@ -392,16 +392,16 @@ fn changes_during_the_preview_are_counted() {
         preview(&mut rib, neighbors()).meanwhile,
         impact::ChangedMeanwhile::default()
     );
-    for i in 0..20_000u32 {
+    for i in 0..100u32 {
         let prefix = Prefix4::new(Ipv4Addr::from(0x0a00_0000 + (i << 8)), 24).unwrap();
         route(&mut rib, 1, Prefix::V4(prefix), &[64501], &[]);
     }
     let mut run = Run::new(neighbors());
-    rib.impact_step(&mut run);
+    rib.impact_step(&mut run, Duration::ZERO);
     assert!(run.result().is_none(), "one step is short");
     route(&mut rib, 1, p("198.51.100.0/24"), &[64501], &[]);
     let impact = loop {
-        rib.impact_step(&mut run);
+        rib.impact_step(&mut run, Duration::ZERO);
         if let Some(impact) = run.result() {
             break impact;
         }

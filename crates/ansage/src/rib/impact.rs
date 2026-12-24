@@ -38,7 +38,7 @@ use crate::{
 
 /// The RIB works on a preview at most this long before it looks at its
 /// messages again.
-const STEP: Duration = Duration::from_millis(2);
+pub(super) const STEP: Duration = Duration::from_millis(2);
 /// Prefixes between two looks at the clock.
 const CLOCK_INTERVAL: usize = 32;
 /// Prefixes shown for each kind of change.
@@ -458,8 +458,9 @@ impl Rib {
         }
     }
 
-    /// Continues `run`; after the last step it has the result.
-    pub(super) fn impact_step(&mut self, run: &mut Run) {
+    /// Continues `run` for about `limit`; after the last step it has the
+    /// result.
+    pub(super) fn impact_step(&mut self, run: &mut Run, limit: Duration) {
         let started = Instant::now();
         let plan = self.plan_impact(&run.target);
         if run.prefixes.is_none() {
@@ -470,7 +471,7 @@ impl Rib {
         while let Some(&prefix) = prefixes.get(run.next) {
             self.impact_of(&plan, run, prefix);
             run.next += 1;
-            if run.next.is_multiple_of(CLOCK_INTERVAL) && started.elapsed() >= STEP {
+            if run.next.is_multiple_of(CLOCK_INTERVAL) && started.elapsed() >= limit {
                 break;
             }
         }
