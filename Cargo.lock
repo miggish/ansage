@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "ansage"
-version = "0.8.0"
+version = "0.9.0-rc.1"
 dependencies = [
  "ansage-bgp",
  "ansage-netlink",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "ansage-bgp"
-version = "0.8.0"
+version = "0.9.0-rc.1"
 dependencies = [
  "bytes",
  "clap",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "ansage-netlink"
-version = "0.8.0"
+version = "0.9.0-rc.1"
 dependencies = [
  "ansage-bgp",
  "clap",
