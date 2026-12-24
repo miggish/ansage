@@ -7,6 +7,7 @@ mod fib;
 mod history;
 mod http;
 mod mac;
+mod output;
 mod peer;
 mod policy;
 mod rib;
@@ -23,6 +24,7 @@ use tracing_subscriber::EnvFilter;
 
 use cli::Command;
 use config::Config;
+use output::{errln, outln};
 
 /// Config file used when `--config` is not given.
 const DEFAULT_CONFIG: &str = "ansage.toml";
@@ -58,13 +60,21 @@ enum LogFormat {
 
 fn main() -> ExitCode {
     let args = Args::parse();
+    // Its exit status only tells whether the upgrade worked: scripts roll back
+    // on a failure.
+    let upgrade = matches!(args.command, Some(Command::Upgrade { .. }));
+    let code = run(args);
+    if upgrade { code } else { output::checked(code) }
+}
+
+fn run(args: Args) -> ExitCode {
     match args.command {
         None => {
             let path = args.config.unwrap_or_else(|| DEFAULT_CONFIG.into());
             match tokio::runtime::Runtime::new() {
                 Ok(runtime) => runtime.block_on(run_daemon(&path, args.log_format)),
                 Err(err) => {
-                    eprintln!("ansage: cannot start the runtime: {err}");
+                    errln!("ansage: cannot start the runtime: {err}");
                     ExitCode::FAILURE
                 }
             }
@@ -73,7 +83,7 @@ fn main() -> ExitCode {
             let path = args.config.unwrap_or_else(|| DEFAULT_CONFIG.into());
             match Config::load(&path) {
                 Ok(config) => {
-                    println!(
+                    outln!(
                         "{}: OK, {} neighbors, {} own prefixes{}",
                         path.display(),
                         config.neighbors.len(),
@@ -85,14 +95,14 @@ fn main() -> ExitCode {
                     );
                     // The service has its own environment, so this cannot tell.
                     if config.history.persist && std::env::var_os("ANSAGE_STATE_DIR").is_none() {
-                        eprintln!(
+                        errln!(
                             "ansage: warning: [history] persist only works when the daemon runs with ANSAGE_STATE_DIR (the packaged service sets it)"
                         );
                     }
                     ExitCode::SUCCESS
                 }
                 Err(err) => {
-                    eprintln!("ansage: {err}");
+                    errln!("ansage: {err}");
                     ExitCode::FAILURE
                 }
             }
@@ -108,7 +118,7 @@ fn main() -> ExitCode {
             let socket = match socket_path(args.socket, args.config.as_deref()) {
                 Ok(socket) => socket,
                 Err(err) => {
-                    eprintln!("ansage: {err}");
+                    errln!("ansage: {err}");
                     return ExitCode::FAILURE;
                 }
             };

@@ -83,12 +83,27 @@ CONFIG
             "$ansage" --socket "$dir/a.sock" doctor >/dev/null 2>&1
     }
     for _ in {1..100}; do if established; then break; fi; sleep .1; done
-    established || { echo "FAIL $2: no session"; return 1; }
+    if ! established; then
+        echo "FAIL $2: no session"
+        # Left running, they would take over the session of a later run.
+        kill "$supervisor" "$peer" || true
+        wait "$supervisor" "$peer" || true
+        return 1
+    fi
     local started
     started=$(jq -r .started "$dir/summary")
 
-    ANSAGE_BASE_URL="file://$dir/release" "$dir/bin/ansage" --socket "$dir/a.sock" \
-        upgrade --github "$@" >"$dir/out" 2>&1 || status=$?
+    upgrade() {
+        ANSAGE_BASE_URL="file://$dir/release" "$dir/bin/ansage" --socket "$dir/a.sock" \
+            upgrade --github "$@" 2>&1
+    }
+    if [[ -n ${unread:-} ]]; then
+        # The reader goes away before the rollback, which still has to happen.
+        { status=0; upgrade "$@" || status=$?; echo "exit $status" >"$dir/out"; } | head -n 2 >/dev/null
+        status=$(sed -n 's/^exit //p' "$dir/out")
+    else
+        upgrade "$@" >"$dir/out" || status=$?
+    fi
 
     local result=PASS
     [[ $status == "$want" ]] || result="FAIL (exit $status)"
@@ -116,6 +131,7 @@ release "$work/older" 0.0.1 "$run"
 release "$work/checksum" 99.0.0 "$run"
 echo "# changed" >>"$work/checksum/release/$name"
 release "$work/no-start" 99.0.0 "exit 1"
+release "$work/unread" 99.0.0 "exit 1"
 release "$work/no-neighbor" 99.0.0 "exec \"$ansage\" -c \"$work/no-neighbor/alone.toml\""
 
 cases=()
@@ -126,6 +142,7 @@ run_case 4 older 1 "is older than the running" old & cases+=($!)
 run_case 5 checksum 1 "checksum mismatch" old & cases+=($!)
 restart=restarted run_case 6 no-start 1 "rolled back to the previous binary" old & cases+=($!)
 restart=restarted run_case 7 no-neighbor 1 "rolled back to the previous binary" old & cases+=($!)
+unread=1 restart=restarted run_case 8 unread 1 "exit 1" old & cases+=($!)
 failed=0
 for pid in "${cases[@]}"; do wait "$pid" || failed=1; done
 exit "$failed"

@@ -22,6 +22,10 @@ ansage --version | --help
 
 Client commands need access to the control socket: root, or a member of group `ansage`.
 
+A command finishes also when nobody reads its output any more, as in `ansage history | head`; only
+`ansage watch` ends. If the output cannot be written, for example on a full disk, the exit status
+is 1. For `ansage upgrade` it only says whether the upgrade worked.
+
 ## Daemon
 
 ### `ansage`
