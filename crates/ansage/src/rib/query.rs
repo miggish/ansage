@@ -12,6 +12,7 @@ use ansage_bgp::wire::Prefix6;
 
 use super::{
     Rib, Stale,
+    impact::STEP,
     msg::{PeerRibStatus, Query, RibSummary, RouteInfo, RoutePage, Stats},
     table::Route,
 };
@@ -62,7 +63,7 @@ impl Rib {
             Query::Impact { mut run, reply } => {
                 // Nobody waits for it any more.
                 if !reply.is_closed() {
-                    self.impact_step(&mut run);
+                    self.impact_step(&mut run, STEP);
                     let _ = reply.send(run);
                 }
             }
