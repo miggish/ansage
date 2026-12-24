@@ -226,7 +226,14 @@ dump_state() {
             echo "== $n log since scenario start"
             ansage_logs "$n" "$since"
         done
+        echo "== r2 log since scenario start"
+        ansage_logs r2 "$since"
     } >"$file" 2>&1
+}
+
+# Called by fail in a scenario: afterwards its cleanup changes the state.
+scenario_failed() {
+    [ "${SCN_XFAIL[$SCN_ID]}" != - ] || dump_state "$RUN_DIR/$SCN_ID.dump" "$SCN_SINCE"
 }
 
 # --- main --------------------------------------------------------------------
@@ -259,6 +266,7 @@ run_scenario() {
     : >"$COPY_DIR/allow"
     since=$(now)
     SCN_ID=$id
+    SCN_SINCE=$since
     if [ "$E2E_JOBS" = 1 ]; then
         printf '%-4s %s\n' "$id" "${SCN_DESC[$id]}"
     else
@@ -266,6 +274,7 @@ run_scenario() {
     fi
     (
         set -e
+        SCN_SUBSHELL=$BASH_SUBSHELL
         "scn_$id"
     ) 2>&1 | out_to "$RUN_DIR/$id.log"
     rc=${PIPESTATUS[0]}
@@ -289,7 +298,7 @@ run_scenario() {
         echo "${C_YELLOW}XFAIL${C_OFF} $id (${t} s)$tag: $xf"
     else
         status=FAIL
-        dump_state "$RUN_DIR/$id.dump" "$since"
+        [ -s "$RUN_DIR/$id.dump" ] || dump_state "$RUN_DIR/$id.dump" "$since"
         # In parallel runs the details are only in the log: show the reason.
         [ "$E2E_JOBS" = 1 ] || grep -E 'FAIL:|timeout after' "$RUN_DIR/$id.log" | head -n 3
         echo "${C_RED}FAIL${C_OFF} $id (${t} s)$tag, state in $RUN_DIR/$id.dump"

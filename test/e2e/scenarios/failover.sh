@@ -6,9 +6,11 @@
 
 SRV_A_ADDRS="10.201.11.10 2001:db8:201:11::10"
 
-# Starts SERVER again (after a stop or a crash) and waits for its sessions.
+# Starts SERVER again and waits until it runs. After a crash the caller first
+# waits for `stopped`: starting a container that is still going down does nothing.
 server_start() {
     compose start "$1" >/dev/null 2>&1 || fail "cannot start $1"
+    wait_until 10 running "$1"
 }
 
 # Restores srv-a's link a after it was down: IPv6 addresses and default routes
@@ -88,6 +90,7 @@ scn_F3() {
     wait_anycast user1 srv-b 15
     sleep 0.5
     gap=$(probes_gap user1 f3)
+    wait_until 10 stopped srv-a
     assert_le "failover after crash" "$gap" 1.5
     if frr_log_has r1 "$mark" 'NOTIFICATION: received from neighbor 10.201.11.10'; then
         fail "r1 got a NOTIFICATION from a killed ansage"
