@@ -40,24 +40,14 @@ impl ConfigError {
     fn parse(path: &Path, text: &str, source: toml::de::Error) -> Self {
         let mut summary = String::new();
         let mut line = None;
-        let mut secret = false;
         if let Some(span) = source.span() {
-            let start = text.floor_char_boundary(span.start);
-            let end = text.floor_char_boundary(span.end).max(start);
-            let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
-            let line_end = text[end..].find('\n').map_or(text.len(), |i| end + i);
-            let number = text[..start].matches('\n').count() + 1;
-            let column = text[line_start..start].chars().count() + 1;
+            let before = &text[..text.floor_char_boundary(span.start)];
+            let number = before.matches('\n').count() + 1;
+            let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
             summary = format!("line {number}, column {column}: ");
             line = Some(number);
-            // A wrong type names the value.
-            secret = text[line_start..line_end].contains("password");
         }
-        summary += if secret {
-            "not valid (ansage check shows more)"
-        } else {
-            source.message()
-        };
+        summary += &without_value(source.message());
         Self::Parse {
             path: path.to_owned(),
             summary,
@@ -74,6 +64,29 @@ impl ConfigError {
             _ => self.to_string(),
         }
     }
+}
+
+/// What is wrong, without the value that serde quotes. For every setting: a
+/// password's key can be written in several ways, and its value is only ever
+/// quoted for having the wrong type. Other messages are fixed texts of the
+/// parser, name a key, or are our own about settings that are no secret.
+fn without_value(message: &str) -> String {
+    for kind in [
+        "invalid type",
+        "invalid value",
+        "invalid length",
+        "unknown variant",
+    ] {
+        if message.starts_with(kind) {
+            // Serde ends with what it expected, which is our text.
+            let expected = message.rsplit_once(", expected ").map(|(_, e)| e);
+            return match expected {
+                Some(expected) => format!("{kind}, expected {expected}"),
+                None => kind.into(),
+            };
+        }
+    }
+    message.into()
 }
 
 // Retain the exact source for timed reload recovery. It may contain inline
@@ -1198,13 +1211,24 @@ mod tests {
             assert!(text.contains("test.toml: line 6, column "), "{text}");
             assert!(err.with_source().contains("hunter2"));
         }
-        let number = parse(&neighbor_with("password = 271828")).unwrap_err();
-        assert!(!number.to_string().contains("271828"), "{number}");
+        for line in [
+            "password = 271828",
+            "\"pass\\u0077ord\" = 271828",
+            "password = \"\"\"\n271828\"\"\" x",
+            "hold_time = \"271828, expected x\"",
+            "role = \"271828\"",
+        ] {
+            let err = parse(&neighbor_with(line)).unwrap_err();
+            assert!(!err.to_string().contains("271828"), "{err}");
+        }
 
         // Other errors still say what is wrong.
         let err = parse(&neighbor_with("hold_time = \"x\"")).unwrap_err();
         let text = err.to_string();
-        assert!(text.contains("line 6, column 13: invalid type"), "{text}");
+        assert!(
+            text.contains("line 6, column 13: invalid type, expected u16"),
+            "{text}"
+        );
         let err = parse(&neighbor_with("holdtime = 1")).unwrap_err();
         assert!(err.to_string().contains("unknown field `holdtime`"));
     }
