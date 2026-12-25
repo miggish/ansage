@@ -2875,3 +2875,22 @@ fn a_route_too_long_for_a_neighbor_does_not_stop_withdrawals() {
             .all(|p| { ["0.0.0.0/0", "::/0", "192.0.2.0/24"].contains(&p.to_string().as_str()) })
     );
 }
+
+#[test]
+fn stale_routes_go_with_the_neighbor_or_its_import() {
+    for remove in [true, false] {
+        let (mut rib, _rx) = rib_with_gr_peer();
+        let down = RibMsg::Down {
+            peer: 1,
+            retain: retain(120, &[Afi::IPV4, Afi::IPV6]),
+        };
+        run(&mut rib, vec![down]);
+        assert_eq!(rib.stale[&1].prefixes.len(), 3);
+
+        let settings = (!remove).then(PeerSettings::default);
+        run(&mut rib, vec![RibMsg::PeerSettings { peer: 1, settings }]);
+        assert!(rib.stale.is_empty());
+        assert!(rib.v4.prefixes_of(1).is_empty());
+        assert!(rib.v6.prefixes_of(1).is_empty());
+    }
+}

@@ -101,6 +101,11 @@ impl Rib {
         out: &mut Vec<(SourceId, PeerMsg)>,
     ) {
         let Some(state) = self.peers.get_mut(&peer) else {
+            // The session is down. Routes kept for a graceful restart stay
+            // until the neighbor sends them again, through the new filter.
+            if settings.import == Import::None {
+                self.remove_stale(peer, "import is none now");
+            }
             return;
         };
         let old = std::mem::replace(&mut state.settings, settings.clone());
@@ -288,6 +293,21 @@ impl Rib {
         }
         info!(peer, kept, removed, restart_time = ?retain.restart_time, stats = ?self.stats(),
             "peer down, routes kept as stale (graceful restart)");
+    }
+
+    /// Removes the routes kept for the graceful restart of `peer`.
+    pub(super) fn remove_stale(&mut self, peer: SourceId, reason: &'static str) {
+        let Some(stale) = self.stale.remove(&peer) else {
+            return;
+        };
+        info!(
+            peer,
+            removed = stale.prefixes.len(),
+            "{reason}: stale routes removed"
+        );
+        for prefix in stale.prefixes {
+            self.withdraw(peer, prefix, reason);
+        }
     }
 
     /// Removes the routes of `peer` from the tables selected by `[v4, v6]`.

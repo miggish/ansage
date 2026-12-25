@@ -244,6 +244,7 @@ impl Rib {
                         self.config.peers.insert(peer, settings);
                     }
                     None => {
+                        self.remove_stale(peer, "neighbor removed");
                         self.config.peers.remove(&peer);
                     }
                 }
