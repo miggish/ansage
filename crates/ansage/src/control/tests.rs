@@ -550,6 +550,7 @@ async fn json_api_on_the_metrics_listener() {
 #[tokio::test]
 async fn event_stream_sends_the_summary_then_peer_changes() {
     let (ctx, _rib, mut reporters) = context();
+    let (handles, log) = (ctx.peers.clone(), ctx.log.clone());
     let listener = crate::http::bind("127.0.0.1:0".parse().unwrap())
         .await
         .unwrap();
@@ -592,6 +593,18 @@ async fn event_stream_sends_the_summary_then_peer_changes() {
     assert_eq!(name, "peer");
     assert_eq!(peer["neighbor"]["id"], 2);
     assert_eq!(peer["status"]["last_error"]["message"], "connect refused");
+
+    // A reload restarts the neighbor: same ID, new task.
+    let old = handles.read().unwrap()[1].clone();
+    let (mut restarted, handle) =
+        status::peer_channel(old.neighbor.clone(), Duration::from_secs(1), log);
+    handles.write().unwrap()[1] = handle;
+    assert_eq!(next(&mut reader).await.0, "summary");
+    restarted.error("connection reset");
+    let (name, peer) = next(&mut reader).await;
+    assert_eq!(name, "peer");
+    assert_eq!(peer["neighbor"]["id"], 2);
+    assert_eq!(peer["status"]["last_error"]["message"], "connection reset");
 
     // A shutdown ends the stream (and the listener).
     shutdown.send(true).unwrap();
