@@ -2842,3 +2842,36 @@ import = "tag"
     );
     assert_eq!(rib.v4.len(), 0);
 }
+
+#[test]
+fn a_route_too_long_for_a_neighbor_does_not_stop_withdrawals() {
+    let (mut rib, _rxs) = transit_rib();
+    let update = |update| RibMsg::Update { peer: 1, update };
+    let short = learned(&[64501], &["8.8.8.0/24", "9.9.9.0/24"]);
+    let got = step(&mut rib, vec![update(short)]);
+    assert!(sent(&got[&2], "9.9.9.0/24").is_some());
+
+    // One route goes, the other gets a path that fits no 4096-byte message.
+    let gone = Update {
+        withdrawn: vec!["8.8.8.0/24".parse().unwrap()],
+        ..Update::default()
+    };
+    let mut path = vec![64999; 1100];
+    path[0] = 64501;
+    let long = learned(&path, &["9.9.9.0/24"]);
+    let got = step(&mut rib, vec![update(gone), update(long)]);
+    let neg = rib.peers[&2].up.info.negotiated;
+    for prefix in ["8.8.8.0/24", "9.9.9.0/24"] {
+        assert!(withdrawn(&got[&2], prefix), "{prefix}");
+    }
+    for batch in &got[&2] {
+        encode_batch(batch, &neg).unwrap();
+    }
+    assert!(
+        rib.peers[&2]
+            .out
+            .advertised
+            .keys()
+            .all(|p| { ["0.0.0.0/0", "::/0", "192.0.2.0/24"].contains(&p.to_string().as_str()) })
+    );
+}

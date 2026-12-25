@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ansage_bgp::wire::Prefix;
+use ansage_bgp::wire::{Negotiated, Prefix};
 use serde::Serialize;
 
 use super::{
@@ -361,7 +361,10 @@ impl Rib {
         let local = state.map_or(target.address.ip(), |s| s.up.local_addr);
         let (v4, v6) = peer::next_hops(target.next_hop_ipv4, target.next_hop_ipv6, local);
         let hypothetical = SessionView {
-            ibgp,
+            negotiated: state.map_or(SessionView::assumed(ibgp), |s| Negotiated {
+                ibgp,
+                ..s.up.info.negotiated
+            }),
             families: state.map_or([true; 2], |s| SessionView::of(s).families),
             next_hops: [
                 v4.is_some() || (v6.is_some() && target.extended_next_hop),

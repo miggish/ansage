@@ -349,7 +349,7 @@ impl Rib {
                     Some(state) => (SessionView::of(state), &state.settings, true),
                     None => (
                         SessionView {
-                            ibgp: settings.asn == self.config.local_asn,
+                            negotiated: SessionView::assumed(settings.asn == self.config.local_asn),
                             families: [true; 2],
                             next_hops: [true; 2],
                         },

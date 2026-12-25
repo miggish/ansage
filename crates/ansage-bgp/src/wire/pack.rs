@@ -10,7 +10,7 @@ use std::iter::Peekable;
 use bytes::{BufMut, BytesMut};
 
 use super::{
-    Afi, EncodeError, MessageType, Negotiated, NextHop, PathAttr, Prefix, Safi,
+    Afi, EncodeError, HEADER_LEN, MessageType, Negotiated, NextHop, PathAttr, Prefix, Safi,
     attrs::{attr_flags, encode_attr_list, put_next_hop, type_code},
     header::{self, patch_u16},
 };
@@ -34,6 +34,21 @@ pub fn announce(
         buf.truncate(start);
     }
     result
+}
+
+/// Room an UPDATE needs besides the shared attributes, at most: the header,
+/// both length fields, MP_REACH_NLRI with two IPv6 next hops, and a prefix.
+const OVERHEAD: usize = HEADER_LEN + 4 + 41 + 17;
+
+/// Whether [`announce`] can send routes with `attrs`, whatever their prefix
+/// and next hop.
+pub fn fits(neg: &Negotiated, attrs: &[PathAttr]) -> bool {
+    let max = neg.max_message_len() - OVERHEAD;
+    // Encoding is only needed for sets near the limit.
+    let bound: usize = attrs.iter().map(PathAttr::size_bound).sum();
+    bound <= max
+        || encode_attrs(neg, attrs, |code| code != type_code::NEXT_HOP)
+            .is_ok_and(|bytes| bytes.len() <= max)
 }
 
 /// Appends UPDATEs withdrawing `prefixes`; returns the number of messages.
@@ -457,6 +472,54 @@ mod tests {
             .unwrap_err();
             assert_eq!(err, EncodeError::MissingNextHop);
             assert_eq!(&buf[..], b"keep");
+        }
+    }
+
+    #[test]
+    fn what_fits_can_be_announced() {
+        let next_hop = NextHop::V6 {
+            global: "2001:db8::1".parse().unwrap(),
+            link_local: Some("fe80::1".parse().unwrap()),
+        };
+        let prefixes: [Prefix; 2] = [
+            "192.0.2.1/32".parse().unwrap(),
+            "2001:db8::1/128".parse().unwrap(),
+        ];
+        // Asks for 2-octet AS numbers and AS4_PATH, extended messages, and
+        // IPv4 over an IPv6 next hop.
+        for bits in 0..8 {
+            let neg = Negotiated {
+                four_octet_as: bits & 1 == 0,
+                extended_message: bits & 2 != 0,
+                ibgp: true,
+                extended_next_hop: bits & 4 != 0,
+            };
+            let per_asn = if neg.four_octet_as { 4 } else { 6 };
+            let limit = neg.max_message_len() / per_asn;
+            let mut seen = [false; 2];
+            for len in limit - 120..limit + 10 {
+                let mut attrs = vec![
+                    PathAttr::Origin(Origin::Igp),
+                    PathAttr::AsPath(AsPath::sequence(vec![70_000; len])),
+                ];
+                if !neg.extended_next_hop {
+                    attrs.push(PathAttr::NextHop("192.0.2.9".parse().unwrap()));
+                }
+                let bytes = encode_attrs(&neg, &attrs, |_| true);
+                let bound: usize = attrs.iter().map(PathAttr::size_bound).sum();
+                assert!(bytes.is_err() || bytes.unwrap().len() <= bound);
+                let fits = fits(&neg, &attrs);
+                seen[usize::from(fits)] = true;
+                let sent = announce(
+                    &mut BytesMut::new(),
+                    &neg,
+                    &attrs,
+                    Some(&next_hop),
+                    &prefixes,
+                );
+                assert!(!fits || sent.is_ok(), "{neg:?}, {len} AS numbers");
+            }
+            assert_eq!(seen, [true; 2], "{neg:?}");
         }
     }
 }

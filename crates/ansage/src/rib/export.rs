@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use ansage_bgp::wire::{
-    Afi, AsPath, NextHop, Origin, PathAttr, Prefix, Prefix4, Prefix6, Safi, Update, attr_flags,
+    Afi, AsPath, Negotiated, NextHop, Origin, PathAttr, Prefix, Prefix4, Prefix6, Safi, Update,
+    attr_flags, pack,
 };
 use bytes::{Bytes, BytesMut};
 use tracing::{debug, info, warn};
@@ -31,7 +32,7 @@ pub(super) fn default_routes() -> [Prefix; 2] {
 /// for a session that is not up.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SessionView {
-    pub ibgp: bool,
+    pub negotiated: Negotiated,
     /// Negotiated, by family index.
     pub families: [bool; 2],
     /// A next hop to send routes of the family with.
@@ -39,10 +40,20 @@ pub(super) struct SessionView {
 }
 
 impl SessionView {
+    /// For a session that is not up: the neighbor supports everything.
+    pub(super) fn assumed(ibgp: bool) -> Negotiated {
+        Negotiated {
+            four_octet_as: true,
+            extended_message: true,
+            ibgp,
+            extended_next_hop: true,
+        }
+    }
+
     pub(super) fn of(state: &PeerState) -> Self {
         let afis = [Afi::IPV4, Afi::IPV6];
         Self {
-            ibgp: state.up.info.negotiated.ibgp,
+            negotiated: state.up.info.negotiated,
             families: afis.map(|afi| state.negotiated(afi)),
             next_hops: afis.map(|afi| !next_hop_missing(state, afi)),
         }
@@ -161,9 +172,9 @@ fn export_attrs(
 /// Encodes an export batch into UPDATE messages.
 pub fn encode_batch(
     batch: &ExportBatch,
-    neg: &ansage_bgp::wire::Negotiated,
+    neg: &Negotiated,
 ) -> Result<Bytes, ansage_bgp::wire::EncodeError> {
-    use ansage_bgp::wire::{Message, pack};
+    use ansage_bgp::wire::Message;
     let mut buf = BytesMut::new();
     pack::withdraw(&mut buf, neg, &batch.withdraw)?;
     for group in &batch.announce {
@@ -290,7 +301,7 @@ impl Rib {
                 PathAttr::Origin(Origin::Igp),
                 PathAttr::AsPath(AsPath::default()),
             ];
-            let mut out = export_attrs(attrs, local_asn, session.ibgp, false, 0);
+            let mut out = export_attrs(attrs, local_asn, session.negotiated.ibgp, false, 0);
             out.extend(policy::egress(settings.role, local_asn, &out));
             out.sort_by_key(PathAttr::type_code);
             return Decision::sent(out, "default_route", None);
@@ -337,12 +348,19 @@ impl Rib {
         } else {
             0
         };
-        let mut out = export_attrs(attrs, local_asn, session.ibgp, !own, extra_prepend);
+        let ibgp = session.negotiated.ibgp;
+        let mut out = export_attrs(attrs, local_asn, ibgp, !own, extra_prepend);
         if let (Some(filter), Some(i)) = (filter, rule) {
             policy::apply(&filter.rules[i], &mut out, local_asn);
         }
         out.extend(policy::egress(settings.role, local_asn, &out));
         out.sort_by_key(PathAttr::type_code);
+        if !pack::fits(&session.negotiated, &out) {
+            return Decision {
+                rule,
+                ..Decision::no("attributes too long for a message to this neighbor")
+            };
+        }
         let reason = if filter.is_some() {
             "accepted by the export filter"
         } else {

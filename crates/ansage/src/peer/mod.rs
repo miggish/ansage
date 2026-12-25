@@ -46,7 +46,7 @@ use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use self::status::{PeerCommand, PeerCounters, Reporter};
 use crate::rib::{self, PeerMsg, PeerUp, RibMsg, SourceId};
@@ -379,7 +379,13 @@ pub async fn run(
                                 }
                                 fsm.update_sent(Instant::now());
                             }
-                            Err(err) => warn!(%err, "cannot encode routes"),
+                            // The RIB counts them as sent: only a new
+                            // session makes both sides agree again.
+                            Err(err) => {
+                                error!(%err, "cannot encode routes, restarting the session");
+                                fsm.handle(Event::Reset, Instant::now(), &mut actions);
+                                continue;
+                            }
                         }
                         if c.data.capacity() > 0 {
                             pending.push_back(RibMsg::Ready { peer: id });
