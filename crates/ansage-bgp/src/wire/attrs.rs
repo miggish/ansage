@@ -509,6 +509,11 @@ impl Attributes {
         self.seen[usize::from(code / 64)] & (1 << (code % 64)) != 0
     }
 
+    /// Number of different attributes in the message, kept or not.
+    pub(crate) fn received(&self) -> usize {
+        self.seen.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
     fn mark(&mut self, code: u8) {
         self.seen[usize::from(code / 64)] |= 1 << (code % 64);
     }

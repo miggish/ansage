@@ -278,6 +278,25 @@ fn end_of_rib() {
 }
 
 #[test]
+fn dropped_attributes_do_not_make_an_end_of_rib() {
+    for (what, bytes) in [
+        ("SAFI 128", "001d 02 0000 0006 80 0f 03 0001 80"),
+        ("AFI 25", "001d 02 0000 0006 80 0f 03 0019 46"),
+        (
+            "LOCAL_PREF from eBGP",
+            "001e 02 0000 0007 40 05 04 00000064",
+        ),
+        (
+            "IPv6 with LOCAL_PREF",
+            "0024 02 0000 000d 40 05 04 00000064 80 0f 03 0002 01",
+        ),
+    ] {
+        let update = decoded_update(&msg(bytes), &NEG4);
+        assert_eq!(update.is_end_of_rib(), None, "{what}");
+    }
+}
+
+#[test]
 fn unknown_optional_attribute_is_kept() {
     let bytes = msg("001c 02 0000 0005 c0 63 02 abcd");
     let update = Update {

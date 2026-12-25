@@ -27,6 +27,10 @@ pub struct Update {
     /// Attributes dropped while decoding (RFC 7606 "attribute discard").
     /// Not encoded.
     pub discarded: Vec<DecodeError>,
+    /// The message had more in it, for example an End-of-RIB of a family we
+    /// do not support, but nothing of that is left here. So this is not an
+    /// End-of-RIB. Not encoded.
+    pub emptied: bool,
 }
 
 impl Update {
@@ -48,7 +52,8 @@ impl Update {
     /// The address family this UPDATE marks as complete, if it is an
     /// End-of-RIB.
     pub fn is_end_of_rib(&self) -> Option<(Afi, Safi)> {
-        if !self.withdrawn.is_empty()
+        if self.emptied
+            || !self.withdrawn.is_empty()
             || !self.nlri.is_empty()
             || !self.attrs.is_empty()
             || self.mp_reach.is_some()
@@ -73,6 +78,7 @@ impl Update {
         let attrs_len = usize::from(r.u16()?);
         let mut attrs = attrs::decode_attributes(r.bytes(attrs_len)?, neg)?;
         let nlri = decode_prefixes(r.rest())?;
+        let received = attrs.received();
         // Type codes are unique (duplicates were dropped), so unstable is fine.
         // Peers almost always send them sorted already.
         attrs.attrs.sort_unstable_by_key(PathAttr::type_code);
@@ -115,7 +121,7 @@ impl Update {
             return Err(err);
         }
 
-        Ok(Self {
+        let mut update = Self {
             withdrawn,
             attrs: attrs.attrs,
             mp_reach: attrs.mp_reach,
@@ -123,7 +129,13 @@ impl Update {
             nlri,
             treat_as_withdraw,
             discarded: attrs.discarded,
-        })
+            emptied: false,
+        };
+        // RFC 4724 §2: an End-of-RIB has no attributes, or MP_UNREACH_NLRI
+        // alone.
+        let expected = usize::from(update.mp_unreach.is_some());
+        update.emptied = update.is_end_of_rib().is_some() && received > expected;
+        Ok(update)
     }
 
     /// MP_REACH / MP_UNREACH go first (RFC 7606 §5.1), then `attrs` in order.
