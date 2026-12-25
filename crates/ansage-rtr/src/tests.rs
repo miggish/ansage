@@ -149,7 +149,7 @@ fn wrong_lengths_are_rejected_with_the_header() {
         (4, 32),
         (6, 20),
         (8, 7),
-        (9, 31),
+        (9, 32),
         (10, 15),
         (10, too_long),
         (99, 0),
@@ -246,6 +246,7 @@ impl Lab {
         pdus.push(end(7, 1));
         let actions = lab.receive(V1, &pdus);
         assert!(matches!(actions[..], [Action::Data { .. }]), "{actions:?}");
+        assert_eq!(lab.accept(), []);
         assert_eq!(lab.session.state(), State::Synced);
         lab
     }
@@ -262,6 +263,12 @@ impl Lab {
         let mut out = Vec::new();
         let mut buf = BytesMut::from(bytes);
         self.session.receive(&mut buf, self.now, &mut out);
+        out
+    }
+
+    fn accept(&mut self) -> Vec<Action> {
+        let mut out = Vec::new();
+        self.session.accept(self.now, &mut out);
         out
     }
 
@@ -337,7 +344,7 @@ fn first_sync_delivers_both_families_at_once() {
         announce: true,
         key_id: [0; 20],
         asn: 1,
-        key: Bytes::new(),
+        key: Bytes::from_static(b"key"),
     };
     assert_eq!(
         lab.receive(V1, &[response(7), announce(v4), key, announce(v6)]),
@@ -348,6 +355,10 @@ fn first_sync_delivers_both_families_at_once() {
         lab.receive(V1, &[end(7, 5)]),
         [data(Update::Full(vec![v4, v6]), 5)]
     );
+    // Only accepted data counts.
+    assert_eq!(lab.session.state(), State::Applying);
+    assert_eq!(lab.session.resume_point(), None);
+    assert_eq!(lab.accept(), []);
     assert_eq!(lab.session.resume_point(), Some(point(5)));
 }
 
@@ -377,26 +388,106 @@ fn polls_after_the_refresh_interval_and_keeps_the_order_of_changes() {
     let actions = lab.receive(V1, &[response(7), withdraw(v4), announce(v4), end(7, 2)]);
     let changes = [false, true].map(|announce| Change { announce, vrp: v4 });
     assert_eq!(actions, [data(Update::Changes(changes.into()), 2)]);
+    assert_eq!(lab.accept(), []);
     assert_eq!(lab.session.resume_point(), Some(point(2)));
 }
 
 #[test]
-fn a_notification_with_a_new_serial_triggers_a_query() {
+fn a_notification_with_a_newer_serial_triggers_a_query() {
     let mut lab = Lab::synced(&[]);
-    assert_eq!(lab.receive(V1, &[notify(7, 1)]), []);
-    // Any other serial counts, also after a wrap-around.
-    assert_eq!(lab.receive(V1, &[notify(7, 0)]), [serial_query(1)]);
+    // Serial 1 is known, 0 and u32::MAX are older, and half the range away
+    // has no order.
+    for old in [1, 0, u32::MAX, 1 + (1 << 31)] {
+        assert_eq!(lab.receive(V1, &[notify(7, old)]), [], "serial {old}");
+    }
+    assert_eq!(lab.receive(V1, &[notify(7, 2)]), [serial_query(1)]);
+}
+
+#[test]
+fn serials_wrap_around() {
+    let (mut lab, _) = Lab::start(Session::resume(point(u32::MAX)));
+    lab.receive(V1, &[response(7), end(7, u32::MAX)]);
+    lab.accept();
+    assert_eq!(lab.receive(V1, &[notify(7, 0)]), [serial_query(u32::MAX)]);
+    assert_eq!(
+        lab.receive(V1, &[response(7), end(7, 0)]),
+        [data(Update::Changes(vec![]), 0)]
+    );
+}
+
+#[test]
+fn a_serial_that_goes_back_is_an_error() {
+    for serial in [99, 100 + (1 << 31)] {
+        let (mut lab, _) = Lab::start(Session::resume(point(100)));
+        let actions = lab.receive(V1, &[response(7), end(7, serial)]);
+        assert_failed(&lab, &actions, ErrorCode::CORRUPT_DATA);
+    }
 }
 
 #[test]
 fn a_notification_during_a_query_is_not_lost() {
     let mut lab = Lab::synced(&[]);
     lab.receive(V1, &[notify(7, 2)]);
-    let actions = lab.receive(V1, &[response(7), notify(7, 3), end(7, 2)]);
-    assert_eq!(actions, [data(Update::Changes(vec![]), 2), serial_query(2)]);
-    // The answer already contains what was announced.
-    let actions = lab.receive(V1, &[notify(7, 4), response(7), end(7, 4)]);
-    assert_eq!(actions, [data(Update::Changes(vec![]), 4)]);
+    // An older one does not replace a newer one.
+    let actions = lab.receive(V1, &[response(7), notify(7, 4), notify(7, 3), end(7, 3)]);
+    assert_eq!(actions, [data(Update::Changes(vec![]), 3)]);
+    assert_eq!(lab.accept(), [serial_query(3)]);
+    // The answer already contains what was announced, or more.
+    lab.receive(V1, &[notify(7, 4), response(7), notify(7, 3), end(7, 5)]);
+    assert_eq!(lab.accept(), []);
+    assert_eq!(lab.session.state(), State::Synced);
+}
+
+#[test]
+fn input_after_an_update_waits_for_the_caller() {
+    let v4 = vrp("192.0.2.0/24", 24, 64500);
+    let mut buf = BytesMut::new();
+    for pdu in [response(7), announce(v4), end(7, 2), notify(8, 3)] {
+        pdu.encode(V1, &mut buf);
+    }
+    let start = |buf: &mut BytesMut| {
+        let mut lab = Lab::synced(&[v4]);
+        lab.after(3600);
+        let mut out = Vec::new();
+        lab.session.receive(buf, lab.now, &mut out);
+        assert!(matches!(out[..], [Action::Data { .. }]), "{out:?}");
+        out.clear();
+        lab.session.receive(buf, lab.now, &mut out);
+        assert_eq!(out, []);
+        lab
+    };
+
+    // The caller always learns how a rejected update ends.
+    let mut lab = start(&mut buf.clone());
+    let mut out = Vec::new();
+    let change = Change {
+        announce: true,
+        vrp: v4,
+    };
+    lab.session.reject(change, &mut out);
+    assert_failed(&lab, &out, ErrorCode::DUPLICATE_ANNOUNCEMENT);
+
+    let mut lab = start(&mut buf);
+    assert_eq!(lab.accept(), []);
+    let actions = lab.receive_bytes(&buf);
+    assert_eq!(
+        actions.last(),
+        Some(&Action::Close(CloseReason::SessionChanged))
+    );
+}
+
+#[test]
+fn a_connection_lost_while_applying_starts_over() {
+    let mut lab = Lab::synced(&[]);
+    lab.after(3600);
+    lab.receive(V1, &[response(7), end(7, 2)]);
+    assert_eq!(
+        lab.hang_up(),
+        [Action::Close(CloseReason::ConnectionClosed)]
+    );
+    assert_eq!(lab.accept(), []);
+    assert_eq!(lab.session.state(), State::Closed);
+    assert_eq!(lab.session.resume_point(), None);
 }
 
 #[test]
@@ -446,6 +537,10 @@ fn a_changed_session_id_is_reported() {
     let (mut lab, _) = Lab::start(Session::new(V1));
     let actions = lab.receive(V1, &[response(7), end(8, 1)]);
     changed(&lab, actions);
+
+    let (mut lab, _) = Lab::start(Session::new(V1));
+    let actions = lab.receive(V1, &[response(7), notify(8, 1), end(7, 1)]);
+    changed(&lab, actions);
 }
 
 #[test]
@@ -457,6 +552,7 @@ fn a_version_0_answer_to_a_reset_query_is_accepted() {
         [data(Update::Full(vec![v4]), 1)]
     );
     assert_eq!(lab.session.version(), V0);
+    lab.accept();
     let query = Pdu::SerialQuery {
         session_id: 7,
         serial: 1,
@@ -523,14 +619,25 @@ fn the_version_cannot_change_later() {
     let actions = lab.receive(V1, &[response(7)]);
     assert_failed(&lab, &actions, ErrorCode::UNEXPECTED_VERSION);
 
+    // A version nobody knows is unsupported at first, unexpected later.
+    let unknown = [2, 3, 0, 7, 0, 0, 0, 8];
     let (mut lab, _) = Lab::start(Session::new(V1));
-    let actions = lab.receive_bytes(&[2, 3, 0, 0, 0, 0, 0, 8]);
+    let actions = lab.receive_bytes(&unknown);
     assert_failed(&lab, &actions, ErrorCode::UNSUPPORTED_VERSION);
+    let mut lab = Lab::synced(&[]);
+    let actions = lab.receive_bytes(&unknown);
+    assert_failed(&lab, &actions, ErrorCode::UNEXPECTED_VERSION);
 }
 
 #[test]
 fn protocol_violations_close_the_session() {
     let v4 = vrp("192.0.2.0/24", 24, 64500);
+    let key_withdrawal = Pdu::RouterKey {
+        announce: false,
+        key_id: [0; 20],
+        asn: 1,
+        key: Bytes::from_static(b"key"),
+    };
     for pdus in [
         vec![announce(v4)],
         vec![end(7, 1)],
@@ -538,6 +645,7 @@ fn protocol_violations_close_the_session() {
         // The answer to a Reset Query cannot be a reset or a withdrawal.
         vec![Pdu::CacheReset],
         vec![response(7), withdraw(v4)],
+        vec![response(7), key_withdrawal],
         vec![response(7), response(7)],
     ] {
         let (mut lab, _) = Lab::start(Session::new(V1));
@@ -596,12 +704,24 @@ fn a_silent_cache_times_out_and_can_be_resumed() {
     let mut lab = Lab::synced(&[]);
     lab.after(3600);
     assert_eq!(lab.after(59), []);
-    // Every PDU extends the wait.
+    // Every part of the answer extends the wait.
     lab.receive(V1, &[response(7)]);
     assert_eq!(lab.after(59), []);
     assert_eq!(lab.after(1), [Action::Close(CloseReason::Timeout)]);
     // The incomplete answer is dropped, the last complete one still counts.
     assert_eq!(lab.session.resume_point(), Some(point(1)));
+}
+
+#[test]
+fn notifications_do_not_extend_the_wait_for_an_answer() {
+    for answer in [&[][..], &[response(7)]] {
+        let mut lab = Lab::synced(&[]);
+        lab.after(3600);
+        lab.receive(V1, answer);
+        assert_eq!(lab.after(50), []);
+        assert_eq!(lab.receive(V1, &[notify(7, 2)]), []);
+        assert_eq!(lab.after(10), [Action::Close(CloseReason::Timeout)]);
+    }
 }
 
 #[test]
@@ -621,6 +741,8 @@ fn rejected_data_is_reported_with_its_record() {
         (false, ErrorCode::UNKNOWN_WITHDRAWAL),
     ] {
         let mut lab = Lab::synced(&[]);
+        lab.after(3600);
+        lab.receive(V1, &[response(7), end(7, 2)]);
         let vrp = vrp("2001:db8::/32", 48, 64500);
         let mut actions = Vec::new();
         let change = Change {
@@ -654,7 +776,7 @@ fn too_many_records_close_the_session() {
         announce: true,
         key_id: [0; 20],
         asn: 1,
-        key: Bytes::new(),
+        key: Bytes::from_static(b"key"),
     };
     assert_eq!(lab.receive(V1, &[response(7), record.clone(), key]), []);
     let actions = lab.receive(V1, &[record]);

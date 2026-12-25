@@ -244,7 +244,8 @@ fn valid_len(version: u8, kind: u8, len: usize) -> bool {
         IPV6_PREFIX => 32,
         END_OF_DATA if version == Version::V0 as u8 => 12,
         END_OF_DATA => 24,
-        ROUTER_KEY => return len >= 32,
+        // Key identifier, AS number and a key that is not empty.
+        ROUTER_KEY if version == Version::V1 as u8 => return len > 32,
         ERROR_REPORT => return len >= 16,
         _ => return len >= HEADER_LEN,
     };

@@ -54,6 +54,10 @@
 //!     &actions[..],
 //!     [Action::Data { update: Update::Full(vrps), .. }] if vrps[..] == [vrp]
 //! ));
+//! // Once the data is in use, the session goes on.
+//! actions.clear();
+//! session.accept(now, &mut actions);
+//! assert_eq!(session.resume_point().map(|p| p.serial), Some(1));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
