@@ -542,7 +542,9 @@ impl Rib {
                 Refiltered::Same => after.push(route),
                 Refiltered::Changed(attrs) => {
                     let next_hop = self.pool.mp_next_hop(route.attrs).cloned();
-                    let attrs = self.pool.intern(&attrs, next_hop.as_ref());
+                    let Ok(attrs) = self.pool.intern(&attrs, next_hop.as_ref()) else {
+                        continue;
+                    };
                     interned.push(attrs);
                     after.push(Route { attrs, ..route });
                 }
@@ -556,7 +558,7 @@ impl Rib {
             received.after += 1;
         }
         if plan.announce.contains(&prefix) && !after.iter().any(|r| r.source == LOCAL) {
-            let attrs = self.pool.intern(&self.own_attrs(&prefix), None);
+            let attrs = self.intern_own(&prefix);
             interned.push(attrs);
             after.push(Route {
                 source: LOCAL,
@@ -600,10 +602,10 @@ impl Rib {
                 {
                     self.decide(self, n.peer, old, n.session, prefix, before)
                         .attrs
-                        .map(|attrs| {
-                            let id = self.pool.intern(&attrs, None);
+                        .and_then(|attrs| {
+                            let id = self.pool.intern(&attrs, None).ok()?;
                             interned.push(id);
-                            id
+                            Some(id)
                         })
                 }
                 _ => None,
@@ -628,10 +630,10 @@ impl Rib {
             } else if steady {
                 Some(now)
             } else {
-                Some(get(best).map(|attrs| {
-                    let id = self.pool.intern(&attrs, None);
+                Some(get(best).and_then(|attrs| {
+                    let id = self.pool.intern(&attrs, None).ok()?;
                     interned.push(id);
-                    id
+                    Some(id)
                 }))
             };
             if let Some(own) = &mut own {

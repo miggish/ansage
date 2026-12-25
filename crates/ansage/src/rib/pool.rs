@@ -12,11 +12,15 @@ use std::{
 };
 
 use ansage_bgp::wire::{
-    NextHop, Origin, PathAttr, SegmentType, decode_path_attrs, encode_next_hop, encode_path_attrs,
+    EncodeError, NextHop, Origin, PathAttr, SegmentType, decode_path_attrs, encode_next_hop,
+    encode_path_attrs,
 };
 use bytes::{Bytes, BytesMut};
 
 use crate::{fib::Gateway, history::Attrs};
+
+/// Why a route whose attributes [`AttrPool::intern`] refuses is not used.
+pub const TOO_LONG: &str = "attributes too long";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AttrId(u32);
@@ -100,11 +104,17 @@ pub struct AttrPool {
 impl AttrPool {
     /// Interns `attrs` (sorted by type code, without MP attributes) plus the
     /// MP next hop of routes from MP_REACH_NLRI, taking one reference.
-    pub fn intern(&mut self, attrs: &[PathAttr], mp_next_hop: Option<&NextHop>) -> AttrId {
+    ///
+    /// Fails when an attribute exceeds 64 KiB. A neighbor can cause that: an
+    /// AS_PATH it sent with 2-octet AS numbers doubles here, and filter rules
+    /// prepend and add communities.
+    pub fn intern(
+        &mut self,
+        attrs: &[PathAttr],
+        mp_next_hop: Option<&NextHop>,
+    ) -> Result<AttrId, EncodeError> {
         self.scratch.clear();
-        // Our own attributes always fit; an oversized set from a peer could
-        // not have been received in the first place.
-        encode_path_attrs(attrs, &mut self.scratch).expect("attributes fit 64 KiB");
+        encode_path_attrs(attrs, &mut self.scratch)?;
         let attr_len = self.scratch.len();
         if let Some(next_hop) = mp_next_hop {
             encode_next_hop(next_hop, &mut self.scratch);
@@ -112,7 +122,7 @@ impl AttrPool {
 
         if let Some(&id) = self.index.get(&self.scratch[..]) {
             self.slot_mut(AttrId(id)).refs += 1;
-            return AttrId(id);
+            return Ok(AttrId(id));
         }
         let key: Arc<[u8]> = Arc::from(&self.scratch[..]);
         let slot = Slot {
@@ -134,7 +144,7 @@ impl AttrPool {
             }
         };
         self.index.insert(key, id);
-        AttrId(id)
+        Ok(AttrId(id))
     }
 
     /// Takes another reference to an existing set.
@@ -264,9 +274,9 @@ mod tests {
     #[test]
     fn equal_sets_share_one_slot() {
         let mut pool = AttrPool::default();
-        let a = pool.intern(&attrs(&[64501, 3356]), None);
-        let b = pool.intern(&attrs(&[64501, 3356]), None);
-        let c = pool.intern(&attrs(&[64501]), None);
+        let a = pool.intern(&attrs(&[64501, 3356]), None).unwrap();
+        let b = pool.intern(&attrs(&[64501, 3356]), None).unwrap();
+        let c = pool.intern(&attrs(&[64501]), None).unwrap();
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_eq!(pool.len(), 2);
@@ -280,8 +290,12 @@ mod tests {
             global: s.parse().unwrap(),
             link_local: None,
         };
-        let a = pool.intern(&attrs(&[64501]), Some(&hop("2001:db8::1")));
-        let b = pool.intern(&attrs(&[64501]), Some(&hop("2001:db8::2")));
+        let a = pool
+            .intern(&attrs(&[64501]), Some(&hop("2001:db8::1")))
+            .unwrap();
+        let b = pool
+            .intern(&attrs(&[64501]), Some(&hop("2001:db8::2")))
+            .unwrap();
         assert_ne!(a, b);
         assert_eq!(pool.mp_next_hop(b), Some(&hop("2001:db8::2")));
     }
@@ -289,13 +303,13 @@ mod tests {
     #[test]
     fn release_frees_and_reuses_slots() {
         let mut pool = AttrPool::default();
-        let a = pool.intern(&attrs(&[1]), None);
+        let a = pool.intern(&attrs(&[1]), None).unwrap();
         pool.retain(a);
         pool.release(a);
         assert_eq!(pool.len(), 1, "still one reference");
         pool.release(a);
         assert!(pool.is_empty());
-        let b = pool.intern(&attrs(&[2]), None);
+        let b = pool.intern(&attrs(&[2]), None).unwrap();
         assert_eq!(a, b, "slot reused");
     }
 
@@ -316,7 +330,7 @@ mod tests {
             ],
         });
         set.push(PathAttr::MultiExitDisc(10));
-        let id = pool.intern(&set, None);
+        let id = pool.intern(&set, None).unwrap();
         let s = pool.summary(id);
         assert_eq!(
             (s.as_path_len, s.neighbor_as, s.med),
@@ -329,7 +343,7 @@ mod tests {
     #[test]
     fn forwarding_next_hop() {
         let mut pool = AttrPool::default();
-        let v4 = pool.intern(&attrs(&[64501]), None);
+        let v4 = pool.intern(&attrs(&[64501]), None).unwrap();
         assert_eq!(
             pool.forwarding_next_hop(v4, false),
             Some("192.0.2.1".parse().unwrap())
@@ -338,7 +352,7 @@ mod tests {
             global: "2001:db8::1".parse().unwrap(),
             link_local: Some("fe80::1".parse().unwrap()),
         };
-        let v6 = pool.intern(&attrs(&[64501])[..2], Some(&global));
+        let v6 = pool.intern(&attrs(&[64501])[..2], Some(&global)).unwrap();
         assert_eq!(
             pool.forwarding_next_hop(v6, true),
             Some("2001:db8::1".parse().unwrap())
@@ -349,10 +363,12 @@ mod tests {
             Some("2001:db8::1".parse().unwrap())
         );
         // IPv4 routes in MP_REACH with an IPv4 next hop (no NEXT_HOP there).
-        let mp_v4 = pool.intern(
-            &attrs(&[64502])[..2],
-            Some(&NextHop::V4(Ipv4Addr::new(192, 0, 2, 9))),
-        );
+        let mp_v4 = pool
+            .intern(
+                &attrs(&[64502])[..2],
+                Some(&NextHop::V4(Ipv4Addr::new(192, 0, 2, 9))),
+            )
+            .unwrap();
         assert_eq!(
             pool.forwarding_next_hop(mp_v4, false),
             Some("192.0.2.9".parse().unwrap())

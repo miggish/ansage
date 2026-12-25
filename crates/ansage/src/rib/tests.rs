@@ -10,8 +10,8 @@ use crate::{
 use ansage_bgp::{
     session::{PeerInfo, Retain},
     wire::{
-        AsPath, GRACEFUL_SHUTDOWN, Message, MpReach, Negotiated, NextHop, Origin, PathAttr,
-        Prefix4, Update, split_message, type_code,
+        AsPath, AsSegment, GRACEFUL_SHUTDOWN, Message, MpReach, Negotiated, NextHop, Origin,
+        PathAttr, Prefix4, SegmentType, Update, split_message, type_code,
     },
 };
 use bytes::BytesMut;
@@ -2759,4 +2759,86 @@ fn hints_count_routes_kept_through_a_restart() {
     let done = [Afi::IPV4, Afi::IPV6].map(|afi| end_of_rib(1, afi));
     run(&mut rib, done.into());
     assert_eq!(hints(&rib, 0), []);
+}
+
+/// A path that fits an extended message with 2-octet AS numbers, but not an
+/// attribute with 4-octet ones.
+fn huge_path() -> Update {
+    let neg = Negotiated {
+        four_octet_as: false,
+        extended_message: true,
+        ibgp: false,
+        extended_next_hop: false,
+    };
+    let segment = AsSegment {
+        kind: SegmentType::Sequence,
+        asns: vec![64501; 255],
+    };
+    let mut update = learned(&[64501], &["198.51.100.0/24"]);
+    update.attrs[1] = PathAttr::AsPath(AsPath {
+        segments: vec![segment; 80],
+    });
+    let mut buf = BytesMut::new();
+    Message::Update(update).encode(&neg, &mut buf).unwrap();
+    let (kind, body) = split_message(&mut buf, neg.max_message_len())
+        .unwrap()
+        .unwrap();
+    match Message::decode(kind, body, &neg).unwrap() {
+        Message::Update(update) => update,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn attributes_too_long_to_store_replace_the_older_route() {
+    let mut rib = rib(None);
+    let (up1, _rx) = up(1, 64501);
+    let update = |update| RibMsg::Update { peer: 1, update };
+    let short = learned(&[64501], &["198.51.100.0/24"]);
+    run(&mut rib, vec![up1, update(short)]);
+    let prefix = "198.51.100.0/24".parse().unwrap();
+    assert!(rib.v4.best(&prefix).is_some());
+    let sets = rib.pool.len();
+
+    run(&mut rib, vec![update(huge_path())]);
+    assert_eq!(rib.v4.best(&prefix), None);
+    assert_eq!(rib.peers[&1].received, [0, 0]);
+    assert_eq!(rib.pool.len(), sets - 1);
+}
+
+#[test]
+fn a_filter_cannot_make_attributes_too_long_to_store() {
+    let config: Config = toml::from_str(
+        r#"
+asn = 64500
+router_id = "10.0.0.1"
+
+[[filter.tag.rule]]
+action = "accept"
+add_communities = ["64500:1"]
+
+[[neighbor]]
+address = "127.0.0.1"
+asn = 64501
+import = "tag"
+"#,
+    )
+    .unwrap();
+    let mut rib = Rib::new(RibConfig::new(&config));
+    let (up1, _rx) = up(1, 64501);
+    let mut long = learned(&[64501], &["198.51.100.0/24"]);
+    // The most communities that fit.
+    long.attrs
+        .push(PathAttr::Communities((1..=16_383).collect()));
+    run(
+        &mut rib,
+        vec![
+            up1,
+            RibMsg::Update {
+                peer: 1,
+                update: long,
+            },
+        ],
+    );
+    assert_eq!(rib.v4.len(), 0);
 }

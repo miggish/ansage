@@ -17,7 +17,7 @@ use super::{
     export::Neighbors,
     family_index,
     msg::PeerMsg,
-    pool::AttrId,
+    pool::{AttrId, TOO_LONG},
     prefer,
     table::{LOCAL, Route, SourceId},
 };
@@ -208,8 +208,7 @@ impl Rib {
     ) {
         let state = &self.peers[&peer];
         let Import::Filter(filter) = &state.settings.import else {
-            let id = self.pool.intern(attrs, next_hop);
-            self.announce(peer, id, &prefixes);
+            self.store(peer, attrs, next_hop, &prefixes);
             return;
         };
         let filter = filter.clone();
@@ -250,14 +249,33 @@ impl Rib {
         }
         for (rule, prefixes) in accepted {
             let rule = &filter.rules[rule];
-            let id = if rule.changes() {
+            if rule.changes() {
                 let mut changed = attrs.to_vec();
                 policy::apply(rule, &mut changed, local_asn);
-                self.pool.intern(&changed, next_hop)
+                self.store(peer, &changed, next_hop, &prefixes);
             } else {
-                self.pool.intern(attrs, next_hop)
-            };
-            self.announce(peer, id, &prefixes);
+                self.store(peer, attrs, next_hop, &prefixes);
+            }
+        }
+    }
+
+    /// Accepted routes go into the tables, unless their attributes are too
+    /// long to store.
+    fn store(
+        &mut self,
+        peer: SourceId,
+        attrs: &[PathAttr],
+        next_hop: Option<&NextHop>,
+        prefixes: &[Prefix],
+    ) {
+        match self.pool.intern(attrs, next_hop) {
+            Ok(id) => self.announce(peer, id, prefixes),
+            Err(err) => {
+                warn!(peer, %err, routes = prefixes.len(), "cannot store routes");
+                for &prefix in prefixes {
+                    self.reject(peer, prefix, TOO_LONG, None, None);
+                }
+            }
         }
     }
 

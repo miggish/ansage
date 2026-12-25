@@ -12,6 +12,7 @@ use super::{
     family_index,
     import::reserved,
     msg::{PeerSettings, RouteInfo},
+    pool::TOO_LONG,
     prefer,
     table::{LOCAL, Prefer, Route, SourceId},
 };
@@ -216,11 +217,13 @@ impl Rib {
                 (changed, import)
             }
         };
-        trace.import = Some(import);
-
         // Best path with the tested route in place of what the neighbor has
         // now; the pool reference is dropped again below.
-        let id = self.pool.intern(&stored, mp_next_hop.as_ref());
+        let Ok(id) = self.pool.intern(&stored, mp_next_hop.as_ref()) else {
+            trace.import = Some(rejected(TOO_LONG, import.rule));
+            return Ok(trace);
+        };
+        trace.import = Some(import);
         let tested = Route {
             source: peer,
             attrs: id,

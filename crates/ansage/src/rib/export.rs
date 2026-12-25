@@ -11,7 +11,7 @@ use tracing::{debug, info, warn};
 use super::{
     DEFAULT_LOCAL_PREF, EXPORT_BATCH, Outbound, PeerState, PendingExport, Rib, family_index,
     msg::{Announce, ExportBatch, PeerMsg, PeerSettings},
-    pool::AttrId,
+    pool::{AttrId, TOO_LONG},
     table::{Change, LOCAL, Route, SourceId},
 };
 use crate::{
@@ -395,7 +395,7 @@ impl Rib {
             for (prefix, (decision, own)) in decided {
                 let Decision {
                     attrs: wanted,
-                    reason,
+                    mut reason,
                     rule,
                 } = decision;
                 let refresh = matches!(
@@ -403,7 +403,13 @@ impl Rib {
                     Some(PendingExport::Refresh)
                 );
                 // The Adj-RIB-Out holds a reference to each set it names.
-                let wanted = wanted.map(|attrs| self.pool.intern(&attrs, None));
+                let wanted = wanted.and_then(|attrs| {
+                    let id = self.pool.intern(&attrs, None);
+                    if id.is_err() {
+                        reason = TOO_LONG;
+                    }
+                    id.ok()
+                });
                 let current = state.out.advertised.get(&prefix).copied();
                 if wanted == current && !(refresh && wanted.is_some()) {
                     if let Some(id) = wanted {
