@@ -10,8 +10,8 @@ use crate::{
 use ansage_bgp::{
     session::{PeerInfo, Retain},
     wire::{
-        AsPath, GRACEFUL_SHUTDOWN, Message, MpReach, Negotiated, NextHop, Origin, PathAttr,
-        Prefix4, Update, split_message, type_code,
+        AsPath, AsSegment, GRACEFUL_SHUTDOWN, Message, MpReach, Negotiated, NextHop, Origin,
+        PathAttr, Prefix4, SegmentType, Update, split_message, type_code,
     },
 };
 use bytes::BytesMut;
@@ -51,8 +51,8 @@ fn rib(limit_v4: Option<u32>) -> Rib {
     })
 }
 
-fn up(peer: SourceId, asn: u32) -> (RibMsg, mpsc::Receiver<PeerMsg>) {
-    let (tx, rx) = mpsc::channel(4);
+fn up(peer: SourceId, asn: u32) -> (RibMsg, mpsc::UnboundedReceiver<PeerMsg>) {
+    let (tx, rx) = mpsc::unbounded_channel();
     let info = PeerInfo {
         asn,
         bgp_id: Ipv4Addr::new(203, 0, 113, peer as u8),
@@ -740,7 +740,7 @@ fn own_prefixes_change_at_runtime() {
 }
 
 /// Up with Graceful Restart: the peer kept forwarding state (F bit) or not.
-fn up_gr(peer: SourceId, forwarding: bool) -> (RibMsg, mpsc::Receiver<PeerMsg>) {
+fn up_gr(peer: SourceId, forwarding: bool) -> (RibMsg, mpsc::UnboundedReceiver<PeerMsg>) {
     let (mut msg, rx) = up(peer, 64501);
     if let RibMsg::Up(up) = &mut msg {
         up.info.graceful_restart = Some(ansage_bgp::session::PeerGr {
@@ -779,7 +779,7 @@ fn stale_count(rib: &Rib, peer: SourceId) -> Option<usize> {
 }
 
 /// Peer 1 up with Graceful Restart, two IPv4 routes and one IPv6 route.
-fn rib_with_gr_peer() -> (Rib, mpsc::Receiver<PeerMsg>) {
+fn rib_with_gr_peer() -> (Rib, mpsc::UnboundedReceiver<PeerMsg>) {
     let mut rib = rib(None);
     let (msg, rx) = up_gr(1, true);
     let v6 = learned_v6(
@@ -991,7 +991,7 @@ fn drain(rib: &mut Rib, drained: bool) -> (DrainChange, Vec<(SourceId, PeerMsg)>
 }
 
 /// Peer 1 eBGP with `drain_prepend = 2`, peer 2 iBGP; both have the table.
-fn rib_for_drain() -> (Rib, [mpsc::Receiver<PeerMsg>; 2]) {
+fn rib_for_drain() -> (Rib, [mpsc::UnboundedReceiver<PeerMsg>; 2]) {
     let mut rib = rib(None);
     rib.config.peers.get_mut(&1).unwrap().drain_prepend = 2;
     rib.config.peers.get_mut(&2).unwrap().drain_prepend = 2;
@@ -1493,7 +1493,7 @@ fn longest_match_and_unreachable_flag() {
 }
 
 /// `up` for a neighbor on a shared link over interface `oif`.
-fn up_on_link(peer: SourceId, asn: u32, oif: u32) -> (RibMsg, mpsc::Receiver<PeerMsg>) {
+fn up_on_link(peer: SourceId, asn: u32, oif: u32) -> (RibMsg, mpsc::UnboundedReceiver<PeerMsg>) {
     let (msg, rx) = up(peer, asn);
     let RibMsg::Up(mut up) = msg else {
         unreachable!()
@@ -1636,7 +1636,10 @@ fn settings_from_config() {
 
 /// A session over IPv6 without `next_hop_ipv4`: only an IPv6 next hop
 /// (2001:db8::1, see `up`), and RFC 8950 agreed or not.
-fn up_ipv6_only(peer: SourceId, extended_next_hop: bool) -> (RibMsg, mpsc::Receiver<PeerMsg>) {
+fn up_ipv6_only(
+    peer: SourceId,
+    extended_next_hop: bool,
+) -> (RibMsg, mpsc::UnboundedReceiver<PeerMsg>) {
     let (msg, rx) = up(peer, 64500 + u32::from(peer));
     let RibMsg::Up(mut up) = msg else {
         unreachable!()
@@ -1834,7 +1837,7 @@ fn refresh_preserves_pending_policy_withdrawals() {
     }
 }
 
-fn transit_rib() -> (Rib, Vec<mpsc::Receiver<PeerMsg>>) {
+fn transit_rib() -> (Rib, Vec<mpsc::UnboundedReceiver<PeerMsg>>) {
     let config: Config = toml::from_str(TRANSIT).unwrap();
     let mut rib = Rib::new(RibConfig::new(&config));
     let mut rxs = Vec::new();
@@ -2513,15 +2516,15 @@ fn events_trace_a_failover_to_the_other_neighbor() {
         assert_eq!(
             seen,
             [
-                json!({"type": "learned", "prefix": prefix, "neighbor": "10.0.0.1",
+                json!({"type": "learned", "prefix": prefix, "neighbor": "10.0.0.1", "neighbor_port": 179,
                     "as_path": path(&[64501]), "next_hop": via}),
-                json!({"type": "best", "prefix": prefix, "to": "10.0.0.1",
+                json!({"type": "best", "prefix": prefix, "to": "10.0.0.1", "to_port": 179,
                     "as_path": path(&[64501]), "next_hop": via}),
-                json!({"type": "learned", "prefix": prefix, "neighbor": "10.0.0.2",
+                json!({"type": "learned", "prefix": prefix, "neighbor": "10.0.0.2", "neighbor_port": 179,
                     "as_path": path(&[64502, 3356]), "next_hop": via}),
-                json!({"type": "lost", "prefix": prefix, "neighbor": "10.0.0.1",
+                json!({"type": "lost", "prefix": prefix, "neighbor": "10.0.0.1", "neighbor_port": 179,
                     "reason": "session down"}),
-                json!({"type": "best", "prefix": prefix, "from": "10.0.0.1", "to": "10.0.0.2",
+                json!({"type": "best", "prefix": prefix, "from": "10.0.0.1", "from_port": 179, "to": "10.0.0.2", "to_port": 179,
                     "as_path": path(&[64502, 3356]), "next_hop": via}),
             ]
         );
@@ -2759,4 +2762,372 @@ fn hints_count_routes_kept_through_a_restart() {
     let done = [Afi::IPV4, Afi::IPV6].map(|afi| end_of_rib(1, afi));
     run(&mut rib, done.into());
     assert_eq!(hints(&rib, 0), []);
+}
+
+/// A path that fits an extended message with 2-octet AS numbers, but not an
+/// attribute with 4-octet ones.
+fn huge_path() -> Update {
+    let neg = Negotiated {
+        four_octet_as: false,
+        extended_message: true,
+        ibgp: false,
+        extended_next_hop: false,
+    };
+    let segment = AsSegment {
+        kind: SegmentType::Sequence,
+        asns: vec![64501; 255],
+    };
+    let mut update = learned(&[64501], &["198.51.100.0/24"]);
+    update.attrs[1] = PathAttr::AsPath(AsPath {
+        segments: vec![segment; 80],
+    });
+    let mut buf = BytesMut::new();
+    Message::Update(update).encode(&neg, &mut buf).unwrap();
+    let (kind, body) = split_message(&mut buf, neg.max_message_len())
+        .unwrap()
+        .unwrap();
+    match Message::decode(kind, body, &neg).unwrap() {
+        Message::Update(update) => update,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn attributes_too_long_to_store_replace_the_older_route() {
+    let mut rib = rib(None);
+    let (up1, _rx) = up(1, 64501);
+    let update = |update| RibMsg::Update { peer: 1, update };
+    let short = learned(&[64501], &["198.51.100.0/24"]);
+    run(&mut rib, vec![up1, update(short)]);
+    let prefix = "198.51.100.0/24".parse().unwrap();
+    assert!(rib.v4.best(&prefix).is_some());
+    let sets = rib.pool.len();
+
+    run(&mut rib, vec![update(huge_path())]);
+    assert_eq!(rib.v4.best(&prefix), None);
+    assert_eq!(rib.peers[&1].received, [0, 0]);
+    assert_eq!(rib.pool.len(), sets - 1);
+}
+
+#[test]
+fn a_filter_cannot_make_attributes_too_long_to_store() {
+    let config: Config = toml::from_str(
+        r#"
+asn = 64500
+router_id = "10.0.0.1"
+
+[[filter.tag.rule]]
+action = "accept"
+add_communities = ["64500:1"]
+
+[[neighbor]]
+address = "127.0.0.1"
+asn = 64501
+import = "tag"
+"#,
+    )
+    .unwrap();
+    let mut rib = Rib::new(RibConfig::new(&config));
+    let (up1, _rx) = up(1, 64501);
+    let mut long = learned(&[64501], &["198.51.100.0/24"]);
+    // The most communities that fit.
+    long.attrs
+        .push(PathAttr::Communities((1..=16_383).collect()));
+    run(
+        &mut rib,
+        vec![
+            up1,
+            RibMsg::Update {
+                peer: 1,
+                update: long,
+            },
+        ],
+    );
+    assert_eq!(rib.v4.len(), 0);
+}
+
+#[test]
+fn a_route_too_long_for_a_neighbor_does_not_stop_withdrawals() {
+    let (mut rib, _rxs) = transit_rib();
+    let update = |update| RibMsg::Update { peer: 1, update };
+    let short = learned(&[64501], &["8.8.8.0/24", "9.9.9.0/24"]);
+    let got = step(&mut rib, vec![update(short)]);
+    assert!(sent(&got[&2], "9.9.9.0/24").is_some());
+
+    // One route goes, the other gets a path that fits no 4096-byte message.
+    let gone = Update {
+        withdrawn: vec!["8.8.8.0/24".parse().unwrap()],
+        ..Update::default()
+    };
+    let mut path = vec![64999; 1100];
+    path[0] = 64501;
+    let long = learned(&path, &["9.9.9.0/24"]);
+    let got = step(&mut rib, vec![update(gone), update(long)]);
+    let neg = rib.peers[&2].up.info.negotiated;
+    for prefix in ["8.8.8.0/24", "9.9.9.0/24"] {
+        assert!(withdrawn(&got[&2], prefix), "{prefix}");
+    }
+    for batch in &got[&2] {
+        encode_batch(batch, &neg).unwrap();
+    }
+    assert!(
+        rib.peers[&2]
+            .out
+            .advertised
+            .keys()
+            .all(|p| { ["0.0.0.0/0", "::/0", "192.0.2.0/24"].contains(&p.to_string().as_str()) })
+    );
+}
+
+#[test]
+fn a_removed_neighbor_does_not_come_back_with_its_last_messages() {
+    let (mut rib, _rx) = rib_with_gr_peer();
+    let sets = rib.pool.len();
+    let settings = None;
+    let down = RibMsg::Down {
+        peer: 1,
+        retain: retain(120, &[Afi::IPV4, Afi::IPV6]),
+    };
+    run(
+        &mut rib,
+        vec![RibMsg::PeerSettings { peer: 1, settings }, down],
+    );
+    assert!(rib.stale.is_empty());
+    assert!(rib.v4.prefixes_of(1).is_empty() && rib.v6.prefixes_of(1).is_empty());
+    assert!(rib.pool.len() < sets);
+}
+
+#[test]
+fn stale_routes_of_a_family_no_longer_negotiated_go() {
+    for (family, left) in [(Afi::IPV4, [2, 0]), (Afi::IPV6, [0, 1])] {
+        let (mut rib, _rx) = rib_with_gr_peer();
+        let (mut again, _rx) = up_gr(1, true);
+        if let RibMsg::Up(up) = &mut again {
+            up.info.families = vec![(family, Safi::UNICAST)];
+        }
+        let down = RibMsg::Down {
+            peer: 1,
+            retain: retain(120, &[Afi::IPV4, Afi::IPV6]),
+        };
+        run(&mut rib, vec![down, again]);
+        assert_eq!(rib.peers[&1].received, left);
+        let kept = [rib.v4.prefixes_of(1).len(), rib.v6.prefixes_of(1).len()];
+        assert_eq!(kept, left.map(|n| n as usize));
+    }
+}
+
+#[test]
+fn stale_routes_go_with_the_neighbor_or_its_import() {
+    for remove in [true, false] {
+        let (mut rib, _rx) = rib_with_gr_peer();
+        let down = RibMsg::Down {
+            peer: 1,
+            retain: retain(120, &[Afi::IPV4, Afi::IPV6]),
+        };
+        run(&mut rib, vec![down]);
+        assert_eq!(rib.stale[&1].prefixes.len(), 3);
+
+        let settings = (!remove).then(PeerSettings::default);
+        run(&mut rib, vec![RibMsg::PeerSettings { peer: 1, settings }]);
+        assert!(rib.stale.is_empty());
+        assert!(rib.v4.prefixes_of(1).is_empty());
+        assert!(rib.v6.prefixes_of(1).is_empty());
+    }
+}
+
+#[test]
+fn routes_with_an_unreachable_next_hop_are_not_exported() {
+    let (mut rib, _rxs) = transit_rib();
+    let (tx, _fib) = std_mpsc::channel();
+    rib.attach_fib(tx);
+    let v6 = learned_v6(
+        NextHop::V6 {
+            global: "2001:db8::2".parse().unwrap(),
+            link_local: None,
+        },
+        "2001:db8:99::/48",
+    );
+    let update = |update| RibMsg::Update { peer: 1, update };
+    let v4 = learned(&[64501], &["8.8.8.0/24"]);
+    let got = step(&mut rib, vec![update(v4), update(v6)]);
+    let prefixes = ["8.8.8.0/24", "2001:db8:99::/48"];
+    for prefix in prefixes {
+        assert!(sent(&got[&2], prefix).is_some(), "{prefix}");
+    }
+
+    let hops = |reachable| {
+        let hops = ["127.0.0.2", "2001:db8::2"].map(a4);
+        RibMsg::NextHops(
+            hops.map(|hop| (Gateway::new(hop, None, None), reachable))
+                .to_vec(),
+        )
+    };
+    let got = step(&mut rib, vec![hops(false)]);
+    for prefix in prefixes {
+        assert!(withdrawn(&got[&2], prefix), "{prefix}");
+    }
+    // A new session does not get them either.
+    let (again, _rx) = up(2, 64510);
+    let got = step(
+        &mut rib,
+        vec![
+            RibMsg::Down {
+                peer: 2,
+                retain: None,
+            },
+            again,
+        ],
+    );
+    for prefix in prefixes {
+        assert!(sent(&got[&2], prefix).is_none(), "{prefix}");
+    }
+    let got = step(&mut rib, vec![hops(true)]);
+    for prefix in prefixes {
+        assert!(sent(&got[&2], prefix).is_some(), "{prefix}");
+    }
+}
+
+#[tokio::test]
+async fn a_busy_peer_still_gets_its_teardown() {
+    let (tx, rx) = mpsc::channel(16);
+    let task = tokio::spawn(super::run(rib(Some(1)), rx));
+    let (up1, mut peer) = up(1, 64501);
+    tx.send(up1).await.unwrap();
+    // The peer task takes nothing while two filter changes ask for refreshes.
+    for local_pref in [200, 300] {
+        let config: Config = toml::from_str(&format!(
+            r#"
+            asn = 64500
+            router_id = "10.0.0.1"
+            [[filter.f.rule]]
+            action = "accept"
+            local_pref = {local_pref}
+            [[neighbor]]
+            address = "127.0.0.1"
+            asn = 64501
+            import = "f"
+            max_prefixes_ipv4 = 1
+            "#
+        ))
+        .unwrap();
+        let settings = PeerSettings::new(&config, &config.neighbors[0]);
+        let settings = Some(settings);
+        tx.send(RibMsg::PeerSettings { peer: 1, settings })
+            .await
+            .unwrap();
+    }
+    let update = learned(&[64501], &["198.51.100.0/24", "203.0.113.0/24"]);
+    tx.send(RibMsg::Update { peer: 1, update }).await.unwrap();
+    drop(tx);
+    task.await.unwrap();
+
+    let mut refreshes = 0;
+    let mut teardowns = 0;
+    while let Ok(msg) = peer.try_recv() {
+        match msg {
+            PeerMsg::RouteRefresh(_) => refreshes += 1,
+            PeerMsg::Teardown { .. } => teardowns += 1,
+            PeerMsg::Export(_) => {}
+        }
+    }
+    assert_eq!((refreshes, teardowns), (2, 1));
+}
+
+#[tokio::test]
+async fn a_teardown_does_not_reach_the_next_session() {
+    let (tx, rx) = mpsc::channel(16);
+    let (first, mut old) = up(1, 64501);
+    let (second, mut new) = up(1, 64501);
+    let update = learned(&[64501], &["198.51.100.0/24", "203.0.113.0/24"]);
+    for msg in [
+        first,
+        RibMsg::Update { peer: 1, update },
+        RibMsg::Down {
+            peer: 1,
+            retain: None,
+        },
+        second,
+    ] {
+        tx.send(msg).await.unwrap();
+    }
+    drop(tx);
+    super::run(rib(Some(1)), rx).await;
+    let teardowns = |rx: &mut mpsc::UnboundedReceiver<PeerMsg>| {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|msg| matches!(msg, PeerMsg::Teardown { .. }))
+            .count()
+    };
+    assert_eq!((teardowns(&mut old), teardowns(&mut new)), (1, 0));
+}
+
+#[test]
+fn an_unreachable_backup_does_not_recheck_exports() {
+    let (mut rib, _rxs) = transit_rib();
+    let prefer = |peer, path: &[u32], hop: u8| {
+        let mut update = learned(path, &["8.8.8.0/24"]);
+        update.attrs[2] = PathAttr::NextHop(Ipv4Addr::new(127, 0, 0, hop));
+        RibMsg::Update { peer, update }
+    };
+    step(
+        &mut rib,
+        vec![prefer(1, &[64501], 11), prefer(3, &[64502, 1], 13)],
+    );
+    let hop = |addr| Gateway::new(a4(addr), None, None);
+    for (addr, rechecked) in [("127.0.0.13", false), ("127.0.0.11", true)] {
+        for reachable in [false, true] {
+            let change = RibMsg::NextHops(vec![(hop(addr), reachable)]);
+            rib.handle(change, &mut Vec::new());
+            let dirty = &rib.peers[&2].out.dirty;
+            assert_eq!(dirty.contains_key(&p("8.8.8.0/24")), rechecked, "{addr}");
+            step(&mut rib, vec![]);
+        }
+    }
+}
+
+#[test]
+fn trace_and_export_agree_on_paths_too_long_to_store() {
+    let (mut rib, _rxs) = transit_rib();
+    let up = &mut rib.peers.get_mut(&2).unwrap().up;
+    up.info.negotiated.four_octet_as = false;
+    up.info.negotiated.extended_message = true;
+    // Stored with room for less than our own AS number.
+    let mut path = vec![1; 16_351];
+    path[0] = 64501;
+    let update = learned(&path, &["8.8.8.0/24"]);
+    let got = step(&mut rib, vec![RibMsg::Update { peer: 1, update }]);
+    assert!(sent(&got[&2], "8.8.8.0/24").is_none());
+    let query = TestQuery::Prefix(p("8.8.8.0/24"));
+    let trace = rib.trace(query).unwrap();
+    assert_eq!(trace.candidates.len(), 1);
+    let export = trace.exports.iter().find(|e| e.peer == 2).unwrap();
+    assert!(!export.sent);
+    assert_eq!(export.reason, "attributes too long");
+}
+
+#[test]
+fn trace_knows_the_families_of_the_session() {
+    let (mut rib, _rxs) = transit_rib();
+    let up = &mut rib.peers.get_mut(&2).unwrap().up;
+    up.info.families = vec![(Afi::IPV6, Safi::UNICAST)];
+    let trace = rib
+        .trace(test_route("127.0.0.2", "203.0.113.0/24", &[64510]))
+        .unwrap();
+    let import = trace.import.unwrap();
+    assert!(!import.accepted);
+    assert_eq!(import.reason, "family not negotiated");
+}
+
+#[test]
+fn trace_knows_unreachable_next_hops() {
+    let (mut rib, _fib) = rib_with_fib();
+    let (up1, _rx) = up(1, 64501);
+    let update = learned(&[64501], &["198.51.100.0/24"]);
+    run(&mut rib, vec![up1, RibMsg::Update { peer: 1, update }]);
+    let hop = Gateway::new(a4("127.0.0.2"), None, None);
+    for (reachable, reason) in [(false, "next hop unreachable"), (true, "installed")] {
+        run(&mut rib, vec![RibMsg::NextHops(vec![(hop, reachable)])]);
+        let query = TestQuery::Prefix(p("198.51.100.0/24"));
+        let kernel = rib.trace(query).unwrap().kernel;
+        assert_eq!((kernel.installed, kernel.reason), (reachable, reason));
+    }
 }

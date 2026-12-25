@@ -167,6 +167,9 @@ pub struct Rib {
     log: Log,
     /// Next hops the kernel cannot reach, as the FIB task reported them.
     unreachable: HashSet<Gateway>,
+    /// Neighbors that sent a route whose attributes were too long to store,
+    /// at any time: a filter that adds less can let it in.
+    too_long: HashSet<SourceId>,
     /// Every prefix that was one of our own or health-managed since the
     /// start: never installed, also before activation or after a withdraw (a
     /// withdrawn anycast prefix must not be routed to another site).
@@ -195,6 +198,7 @@ impl Rib {
             fib: None,
             log: Log::new(0, 0),
             unreachable: HashSet::new(),
+            too_long: HashSet::new(),
             protected: HashSet::new(),
             changes: impact::ChangedMeanwhile::default(),
         };
@@ -216,9 +220,16 @@ impl Rib {
         }
     }
 
-    /// The sender for a peer's messages, while its session is up.
-    pub fn sender(&self, peer: SourceId) -> Option<&mpsc::Sender<PeerMsg>> {
-        self.peers.get(&peer).map(|p| &p.up.tx)
+    /// Sends `out` to the current sessions. Never blocks: a slow peer must
+    /// not hold up the others.
+    fn send(&self, out: &mut Vec<(SourceId, PeerMsg)>) {
+        for (peer, msg) in out.drain(..) {
+            if let Some(state) = self.peers.get(&peer)
+                && state.up.tx.send(msg).is_err()
+            {
+                warn!(peer, "cannot reach peer task");
+            }
+        }
     }
 
     /// Applies one message; messages for peers go to `out`.
@@ -244,6 +255,9 @@ impl Rib {
                         self.config.peers.insert(peer, settings);
                     }
                     None => {
+                        // Usually down by now, unless its task was aborted.
+                        self.peer_down(peer, None, Instant::now());
+                        self.remove_stale(peer, "neighbor removed");
                         self.config.peers.remove(&peer);
                     }
                 }
@@ -384,21 +398,18 @@ pub async fn run(mut rib: Rib, mut rx: mpsc::Receiver<RibMsg>) {
             Some(msg) => rib.handle(msg, &mut out),
             None => rib.expire(Instant::now()),
         }
+        rib.send(&mut out);
         for _ in 0..DRAIN_LIMIT {
             match rx.try_recv() {
                 Ok(msg) => rib.handle(msg, &mut out),
                 Err(_) => break,
             }
+            // Before the next message can replace the session it is for.
+            rib.send(&mut out);
         }
         rib.flush(&mut out);
         rib.flush_fib();
-        for (peer, msg) in out.drain(..) {
-            let Some(tx) = rib.sender(peer) else { continue };
-            // Exports only go to peers that asked for one, so there is room.
-            if let Err(err) = tx.try_send(msg) {
-                warn!(peer, %err, "cannot reach peer task");
-            }
-        }
+        rib.send(&mut out);
     }
     info!(stats = ?rib.stats(), "RIB stopped");
 }

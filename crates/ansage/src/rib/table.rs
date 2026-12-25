@@ -271,8 +271,8 @@ impl<'a, F: Fn(SourceId) -> SourceInfo> Prefer for DecisionProcess<'a, F> {
         // Our own prefixes beat anything learned.
         keep_min(&mut alive, |i| routes[i].source != LOCAL);
         // §9.1.2.1: a route whose next hop cannot be reached is not usable.
-        // Ranked last rather than dropped: such a best route is never
-        // installed, and learned routes are never exported.
+        // Ranked last rather than dropped: such a best route is neither
+        // installed nor exported.
         if !self.unreachable.is_empty() {
             keep_min(&mut alive, |i| {
                 self.pool
@@ -511,7 +511,7 @@ mod tests {
             ];
             attrs.extend(med.map(PathAttr::MultiExitDisc));
             attrs.extend(local_pref.map(PathAttr::LocalPref));
-            self.pool.intern(&attrs, None)
+            self.pool.intern(&attrs, None).unwrap()
         }
     }
 
@@ -678,7 +678,7 @@ mod tests {
                 PathAttr::AsPath(AsPath::sequence(path.to_vec())),
                 PathAttr::NextHop(Ipv4Addr::from(hop)),
             ];
-            p.pool.intern(&attrs, None)
+            p.pool.intern(&attrs, None).unwrap()
         };
         let short = via(&mut p, &[64501], [10, 0, 0, 1]);
         let long = via(&mut p, &[64502, 1, 2], [10, 0, 0, 2]);
@@ -724,7 +724,7 @@ mod tests {
                     ansage_bgp::wire::GRACEFUL_SHUTDOWN,
                 ]));
             }
-            p.pool.intern(&attrs, None)
+            p.pool.intern(&attrs, None).unwrap()
         };
         let draining = gshut(&mut p, &[64501], true);
         let long = gshut(&mut p, &[64502, 1, 2], false);

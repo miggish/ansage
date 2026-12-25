@@ -39,6 +39,8 @@ struct Fake {
     routes: BTreeMap<(Prefix, u32, u32), u32>,
     /// Route changes for these prefixes fail with EINVAL.
     refuse: HashSet<Prefix>,
+    /// Deleting these nexthop objects fails with EBUSY.
+    keep: HashSet<u32>,
     /// Every apply() call.
     calls: Vec<Vec<Op>>,
     foreign_nexthop: Option<u32>,
@@ -93,6 +95,9 @@ impl Fake {
                 self.nexthops.insert(nh.id, nh.clone());
             }
             Op::DeleteNexthop(id) => {
+                if self.keep.contains(id) {
+                    return Err(kernel_error(libc::EBUSY, "busy"));
+                }
                 self.nexthops
                     .remove(id)
                     .ok_or_else(|| kernel_error(libc::ENOENT, "Nexthop id does not exist"))?;
@@ -489,6 +494,106 @@ fn adopted_routes_keep_forwarding_until_taken_over() {
         k.nexthops.keys().copied().collect::<Vec<_>>(),
         [0xBA00_0002]
     );
+}
+
+#[test]
+fn adopted_routes_that_cannot_be_deleted_are_tried_again() {
+    let mut old = fib();
+    old.update(&[
+        (p("198.51.100.0/24"), Some(a("10.0.0.2"))),
+        (p("203.0.113.0/24"), Some(a("10.0.0.2"))),
+        (p("192.0.2.0/24"), Some(a("10.0.0.3"))),
+    ]);
+    let mut kernel = std::mem::take(old.kernel());
+    let busy = kernel.routes[&(p("203.0.113.0/24"), RT_TABLE_MAIN, 20)];
+    kernel.keep.insert(busy);
+    let mut fib = Fib::new(kernel, SETTINGS);
+    fib.adopt().unwrap();
+
+    assert_eq!(fib.end_adoption(), 1, "only the route of the other object");
+    assert!(fib.adopting());
+    assert_eq!(fib.kernel().routes.len(), 2);
+    // The RIB can still take over or delete what is left.
+    fib.update(&[(p("198.51.100.0/24"), None::<IpAddr>)]);
+    assert_eq!(fib.kernel().routes.len(), 1);
+
+    fib.kernel().keep.clear();
+    assert_eq!(fib.end_adoption(), 1);
+    assert!(!fib.adopting());
+    let k = fib.kernel();
+    assert!(k.routes.is_empty() && k.nexthops.is_empty());
+}
+
+#[test]
+fn a_rolled_back_table_change_ends_the_adoption_of_its_routes() {
+    let prefix = p("203.0.113.0/24");
+    let hop = Some(a("10.0.0.2"));
+    let none: Option<IpAddr> = None;
+    let mut old = fib();
+    old.update(&[(prefix, hop)]);
+    let kernel = std::mem::take(old.kernel());
+    let mut fib = Fib::new(kernel, SETTINGS);
+    fib.adopt().unwrap();
+    fib.set_settings(Settings {
+        table: 100,
+        ..SETTINGS
+    });
+    fib.update(&[(prefix, hop)]);
+    assert_eq!(fib.status().adopted, 1, "the copy in the old table");
+    fib.set_settings(SETTINGS);
+    assert_eq!(fib.status().adopted, 0, "replaced");
+    fib.update(&[(prefix, none)]);
+    // Another daemon takes over the prefix: not ours to delete.
+    let foreign = (prefix, SETTINGS.table, SETTINGS.metric);
+    fib.kernel().routes.insert(foreign, 7);
+    fib.update(&[(prefix, none)]);
+    assert!(fib.kernel().routes.contains_key(&foreign));
+}
+
+#[test]
+fn adopted_routes_are_found_again_after_a_table_change() {
+    let mut old = fib();
+    old.update(&[(p("203.0.113.0/24"), Some(a("10.0.0.2")))]);
+    let mut kernel = std::mem::take(old.kernel());
+    kernel.keep = kernel.nexthops.keys().copied().collect();
+    let mut fib = Fib::new(kernel, SETTINGS);
+    fib.adopt().unwrap();
+    fib.set_settings(Settings {
+        table: 100,
+        ..SETTINGS
+    });
+    assert_eq!(fib.end_adoption(), 0, "still in the old table");
+    assert!(fib.adopting());
+    fib.kernel().keep.clear();
+    assert_eq!(fib.end_adoption(), 1);
+    assert!(fib.kernel().routes.is_empty());
+}
+
+#[test]
+fn routes_sent_during_adoption_leave_the_old_table_with_their_nexthops() {
+    let mut old = fib();
+    let (stays, goes) = (p("203.0.113.0/24"), p("198.51.100.0/24"));
+    let hop = Some(a("10.0.0.2"));
+    old.update(&[(stays, hop), (goes, hop)]);
+    let mut kernel = std::mem::take(old.kernel());
+    // Another daemon's route for the same prefix, through its own nexthop.
+    let main = SETTINGS.table;
+    kernel.routes.insert((goes, main, 50), 7);
+    let mut fib = Fib::new(kernel, SETTINGS);
+    fib.adopt().unwrap();
+    fib.set_settings(Settings {
+        table: 100,
+        metric: 50,
+        ..SETTINGS
+    });
+    fib.update(&[(stays, hop), (goes, None)]);
+    let calls = fib.kernel().calls.concat();
+    let deletes = |op: &Op| matches!(op, Op::DeleteRoute(_));
+    assert!(!calls.iter().any(deletes), "{calls:?}");
+    assert_eq!(fib.end_adoption(), 1, "the other one is installed again");
+    let mut left: Vec<_> = fib.kernel().routes.keys().copied().collect();
+    left.sort();
+    assert_eq!(left, [(goes, main, 50), (stays, 100, 50)]);
 }
 
 #[test]

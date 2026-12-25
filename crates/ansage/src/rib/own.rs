@@ -18,6 +18,7 @@ use crate::history::{Cause, Data, Source};
 use super::{
     PrefixReload, Rib,
     msg::{DrainChange, OwnChange, PrefixDrain},
+    pool::AttrId,
     table::{LOCAL, Route},
 };
 
@@ -238,7 +239,7 @@ impl Rib {
 
     pub(super) fn insert_own(&mut self, prefix: Prefix) {
         self.protected.insert(prefix);
-        let attrs = self.pool.intern(&self.own_attrs(&prefix), None);
+        let attrs = self.intern_own(&prefix);
         self.insert(
             prefix,
             Route {
@@ -248,8 +249,14 @@ impl Rib {
         );
     }
 
+    pub(super) fn intern_own(&mut self, prefix: &Prefix) -> AttrId {
+        let attrs = self.own_attrs(prefix);
+        // At most four short attributes.
+        self.pool.intern(&attrs, None).expect("our own fit")
+    }
+
     /// What our own route for `prefix` is stored with.
-    pub(super) fn own_attrs(&self, prefix: &Prefix) -> Vec<PathAttr> {
+    fn own_attrs(&self, prefix: &Prefix) -> Vec<PathAttr> {
         // An empty AS_PATH; the local AS, next hop and LOCAL_PREF are added
         // per peer on export. Drained (RFC 8326): LOCAL_PREF 0 (kept on
         // iBGP only) and GRACEFUL_SHUTDOWN.

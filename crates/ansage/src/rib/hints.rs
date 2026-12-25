@@ -100,7 +100,7 @@ impl Rib {
     fn lacks_next_hop(&self, state: &PeerState, afi: Afi) -> bool {
         let session = SessionView::of(state);
         let i = family_index(afi);
-        if !session.families[i] || session.next_hops[i] {
+        if !session.families[i] || session.next_hops[i].is_some() {
             return false;
         }
         let own = |accepts: &dyn Fn(&Prefix) -> bool| {

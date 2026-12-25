@@ -622,7 +622,7 @@ impl From<ClientError> for Unavailable {
 fn config_error(path: &Path, err: &ConfigError) -> Unavailable {
     let shared = match err {
         ConfigError::Read { source, .. } => format!("cannot be read: {}", system_error(source)),
-        ConfigError::Parse { source, .. } => match error_line(&source.to_string()) {
+        ConfigError::Parse { line, .. } => match line {
             Some(line) => format!("not valid TOML, or an unknown setting, in line {line}"),
             None => "not valid TOML, or an unknown setting".into(),
         },
@@ -683,12 +683,6 @@ fn on_disk(named: Option<&Path>, daemons: Option<PathBuf>, guess: bool) -> Secti
         problem,
         config,
     })
-}
-
-/// From `TOML parse error at line 2, column 12`.
-fn error_line(text: &str) -> Option<u32> {
-    let rest = text.strip_prefix("TOML parse error at line ")?;
-    rest.split(',').next()?.parse().ok()
 }
 
 /// Without words somebody added to it, such as a path.

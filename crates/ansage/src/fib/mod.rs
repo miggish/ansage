@@ -149,6 +149,8 @@ pub struct Fib<K> {
     /// prefixes not taken over yet.
     adopted_ids: HashSet<u32>,
     adopted: HashSet<Prefix>,
+    /// Where they are: a reload can change the table and metric.
+    adopted_in: Settings,
     /// Prefixes the table has a connected, boot or static route for.
     local: HashSet<Prefix>,
     log: Log,
@@ -170,6 +172,7 @@ impl<K: Kernel> Fib<K> {
             reports: Vec::new(),
             adopted_ids: HashSet::new(),
             adopted: HashSet::new(),
+            adopted_in: settings,
             local: HashSet::new(),
             log: Log::new(0, 0),
         }
@@ -231,13 +234,8 @@ impl<K: Kernel> Fib<K> {
             .map(|nh| nh.id)
             .filter(|id| NEXTHOP_IDS.contains(id))
             .collect();
-        let routes: HashSet<Prefix> = self
-            .kernel
-            .routes(self.settings.table, RTPROT_BGP)?
-            .into_iter()
-            .filter(|r| r.nh_id.is_some_and(|id| ids.contains(&id)))
-            .map(|r| r.dst)
-            .collect();
+        self.adopted_in = self.settings;
+        let routes = self.adopted_routes(&ids)?;
         if let Some(&last) = ids.iter().max() {
             self.next_id = last.saturating_add(1).min(PROBE_ID - 1);
         }
@@ -247,30 +245,57 @@ impl<K: Kernel> Fib<K> {
         Ok(found)
     }
 
-    #[cfg(test)]
-    /// Adopted routes are waiting to be taken over.
+    /// Something of an earlier run is left: not taken over, or not deleted.
     pub fn adopting(&self) -> bool {
         !self.adopted_ids.is_empty()
     }
 
     /// Deletes the earlier run's nexthop objects, and with them its routes
-    /// that were not taken over. Returns how many routes those were.
+    /// that were not taken over. Returns how many routes those were. What
+    /// cannot be deleted stays adopted ([`Fib::adopting`]) for another call.
     pub fn end_adoption(&mut self) -> usize {
         let ids: Vec<u32> = self.adopted_ids.drain().collect();
         let ops: Vec<Op> = ids.iter().map(|&id| Op::DeleteNexthop(id)).collect();
-        for (result, id) in self.kernel.apply(&ops).into_iter().zip(&ids) {
+        for (result, id) in self.kernel.apply(&ops).into_iter().zip(ids) {
             if let Err(err) = result
                 && !err.is_not_found()
             {
                 warn!(id, %err, "cannot delete a nexthop object of the earlier run");
+                self.adopted_ids.insert(id);
             }
         }
-        let left = std::mem::take(&mut self.adopted);
-        for &prefix in &left {
+        let mut gone = std::mem::take(&mut self.adopted);
+        if self.adopting() {
+            match self.adopted_routes(&self.adopted_ids.clone()) {
+                Ok(left) => {
+                    self.adopted = gone.extract_if(|p| left.contains(p)).collect();
+                }
+                Err(err) => {
+                    warn!(%err, "cannot read what is left of the earlier run");
+                    self.adopted = std::mem::take(&mut gone);
+                }
+            }
+        }
+        // Sent again, and installed in another table since.
+        gone.retain(|p| {
+            self.entry(p)
+                .is_none_or(|e| e.state() != RouteState::Installed)
+        });
+        for &prefix in &gone {
             let reason = "installed before the restart, not sent again";
             self.record(prefix, KernelState::Removed, None, Some(reason.into()));
         }
-        left.len()
+        gone.len()
+    }
+
+    /// The prefixes the kernel routes through the nexthop objects `ids`.
+    fn adopted_routes(&mut self, ids: &HashSet<u32>) -> io::Result<HashSet<Prefix>> {
+        let routes = self.kernel.routes(self.adopted_in.table, RTPROT_BGP)?;
+        Ok(routes
+            .into_iter()
+            .filter(|r| r.nh_id.is_some_and(|id| ids.contains(&id)))
+            .map(|r| r.dst)
+            .collect())
     }
 
     #[cfg(test)]
@@ -340,10 +365,15 @@ impl<K: Kernel> Fib<K> {
                 self.release(old_hop, &mut plan);
             }
             let unchanged = old.is_some_and(|e| e.hop() == hop && e.hop().is_some());
-            // An adopted route is in the kernel: replaced or deleted now.
+            // An adopted route is in the kernel: replaced or deleted now. In
+            // another table it stays until its nexthop object goes: a delete
+            // by prefix could hit another daemon's route there.
+            let moved = (self.adopted_in.table, self.adopted_in.metric)
+                != (self.settings.table, self.settings.metric);
+            let adopted = !moved && self.adopted.remove(&prefix);
             let old_state = old
                 .map(|e| e.state())
-                .or_else(|| self.adopted.remove(&prefix).then_some(RouteState::Failed));
+                .or_else(|| adopted.then_some(RouteState::Failed));
             if unchanged && old_state == Some(RouteState::Installed) {
                 continue;
             }
@@ -448,6 +478,9 @@ impl<K: Kernel> Fib<K> {
         if (old.table, old.metric) == (settings.table, settings.metric) {
             return;
         }
+        // A rollback: the routes replace their adopted copies now.
+        let back =
+            (self.adopted_in.table, self.adopted_in.metric) == (settings.table, settings.metric);
         let mut plan = Plan::default();
         let mut deletes = Vec::new();
         let prefixes: Vec<(Prefix, Entry)> = self
@@ -461,6 +494,9 @@ impl<K: Kernel> Fib<K> {
                 continue;
             }
             deletes.push((Op::DeleteRoute(route_in(old, prefix, None)), Target::None));
+            if back {
+                self.adopted.remove(&prefix);
+            }
             self.plan_route(prefix, Some(entry.state()), entry.hop(), &mut plan);
         }
         plan.routes.extend(deletes);

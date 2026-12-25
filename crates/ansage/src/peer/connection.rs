@@ -82,19 +82,24 @@ impl Connection {
         })
     }
 
-    pub(super) fn send_control(&self, message: &Message, neg: Negotiated) {
+    /// Returns whether `message` was queued.
+    pub(super) fn send_control(&self, message: &Message, neg: Negotiated) -> bool {
         let mut buf = BytesMut::new();
         if let Err(err) = message.encode(&neg, &mut buf) {
             warn!(%err, kind = ?message.kind(), "cannot encode message");
-            return;
+            return false;
         }
         // Control messages are rare; a full queue means the peer stopped
         // reading long ago and its session is about to time out anyway.
         match self.control.try_send(buf.freeze()) {
-            Ok(()) => self.counters.messages_out.add(message.kind(), 1),
+            Ok(()) => {
+                self.counters.messages_out.add(message.kind(), 1);
+                true
+            }
             Err(err) => {
                 super::status::bump(&self.counters.control_drops);
                 warn!(%err, "control queue full, dropping message");
+                false
             }
         }
     }

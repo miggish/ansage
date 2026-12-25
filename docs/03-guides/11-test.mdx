@@ -63,8 +63,10 @@ Import  rejected: no rule of the import filter matches (filter from-customer)
 
 The best path step puts the tested route in place of what the neighbor sends now: `Best no: the
 route from 10.0.0.1 wins` says another route stays the best one, and the exports then show what
-happens to that one. For a session that is not up, ansage assumes both families and a next hop
-and marks the row `not up*`.
+happens to that one. For a session that is not up, ansage assumes both families, a next hop
+and the capabilities for long messages and 4-octet AS numbers, and marks the row `not up*`. An export
+can also be refused because the next hop is unreachable or the attributes are too long for the
+neighbor.
 
 ## The route ansage has
 

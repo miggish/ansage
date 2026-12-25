@@ -20,7 +20,7 @@ pub mod time;
 pub use disk::Disk;
 pub use event::{Attrs, Cause, Data, Event, EventJson, KernelState, Kind, Source};
 pub use json::ItemJson;
-pub use past::{Query, past};
+pub use past::{Address, Query, past};
 
 use std::{
     collections::{HashMap, VecDeque},

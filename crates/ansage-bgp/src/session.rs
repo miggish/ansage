@@ -407,8 +407,12 @@ impl Fsm {
                 out.push(Action::Up(peer));
             }
             (State::Established, Event::Message(Message::Keepalive)) => self.restart_hold(now),
-            (State::Established, Event::Message(Message::Update(update))) => {
+            (State::Established, Event::Message(Message::Update(mut update))) => {
                 self.restart_hold(now);
+                // RFC 4760 §8: a family is only in use if both sides offered
+                // it.
+                let peer = self.peer.as_ref().expect("peer is set in Established");
+                update.keep_families(&peer.families);
                 out.push(Action::Update(update));
             }
             (State::Established, Event::Message(Message::RouteRefresh(refresh))) => {
@@ -1492,6 +1496,77 @@ mod tests {
         let n = Notification::admin_shutdown("bye");
         let out = h.event(Event::Message(Message::Notification(n.clone())));
         assert_eq!(out, [Action::Close, Action::Down(DownReason::Received(n))]);
+    }
+
+    #[test]
+    fn routes_of_families_not_negotiated_are_dropped() {
+        use crate::wire::{MpReach, MpUnreach, NextHop};
+
+        let v4 = (Afi::IPV4, Safi::UNICAST);
+        let v6 = (Afi::IPV6, Safi::UNICAST);
+        let all = Update {
+            withdrawn: vec!["192.0.2.0/24".parse().unwrap()],
+            nlri: vec!["198.51.100.0/24".parse().unwrap()],
+            mp_reach: Some(MpReach {
+                afi: v6.0,
+                safi: v6.1,
+                next_hop: NextHop::V6 {
+                    global: "2001:db8::1".parse().unwrap(),
+                    link_local: None,
+                },
+                nlri: vec!["2001:db8:1::/48".parse().unwrap()],
+            }),
+            mp_unreach: Some(MpUnreach {
+                afi: v6.0,
+                safi: v6.1,
+                withdrawn: vec!["2001:db8:2::/48".parse().unwrap()],
+            }),
+            ..Update::default()
+        };
+        for family in [v4, v6] {
+            let mut h = Harness::new();
+            h.event(Event::Start);
+            h.event(Event::TcpConnected);
+            let (afi, safi) = family;
+            let offer = vec![Capability::Multiprotocol { afi, safi }];
+            h.event(Event::Message(peer_open(64501, HOLD, offer)));
+            h.event(Event::Message(Message::Keepalive));
+            let mut update = |update: &Update| {
+                let out = h.event(Event::Message(Message::Update(update.clone())));
+                match <[Action; 1]>::try_from(out) {
+                    Ok([Action::Update(update)]) => update,
+                    other => panic!("unexpected {other:?}"),
+                }
+            };
+            let got = update(&all);
+            assert_eq!(got.nlri.is_empty(), family != v4);
+            assert_eq!(got.withdrawn.is_empty(), family != v4);
+            assert_eq!(got.mp_reach.is_none(), family != v6);
+            assert_eq!(got.mp_unreach.is_none(), family != v6);
+
+            let own = Update::end_of_rib(afi, safi);
+            assert_eq!(update(&own).is_end_of_rib(), Some(family));
+        }
+
+        // What is left of other UPDATEs is no End-of-RIB.
+        let withdraw = Update {
+            withdrawn: vec!["192.0.2.0/24".parse().unwrap()],
+            ..Update::default()
+        };
+        let mixed = Update {
+            withdrawn: withdraw.withdrawn.clone(),
+            ..Update::end_of_rib(v6.0, v6.1)
+        };
+        for (update, families) in [
+            (Update::end_of_rib(v6.0, v6.1), v4),
+            (Update::end_of_rib(v4.0, v4.1), v6),
+            (withdraw, v6),
+            (mixed, v6),
+        ] {
+            let mut left = update.clone();
+            left.keep_families(&[families]);
+            assert_eq!(left.is_end_of_rib(), None, "{update:?}");
+        }
     }
 
     #[test]

@@ -215,6 +215,10 @@ read count as a gap in every query. A gap is `{"gap":48210,"routes":true,"before
 `{"started":1797948602000}`. `seq` and `neighbor_id` only mean something within one run, so
 events from earlier runs have no `neighbor_id`.
 
+`neighbor`, `from` and `to` are addresses; `neighbor_port`, `from_port` and `to_port` tell
+neighbors on the same address apart. To see only one of them, pass `ADDRESS:PORT` as the
+neighbor. Events saved by 0.9.1 and older have no port, so they match any.
+
 For changes to our own prefixes, `source` says what made them: `startup`, `control` (a
 command), `reload`, `rollback`, `lease` (it ran out) or `shutdown` (`drain_time`). Commands
 also have the Unix user ID that sent them in `user`; with `sudo` that is 0.

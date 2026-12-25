@@ -24,9 +24,9 @@ fuzz_target!(|data: &[u8]| {
             let Ok(message) = Message::decode(kind, body, &neg) else {
                 continue;
             };
-            // RFC 7606 dropped something: the re-encoded message differs by design.
+            // Decoding dropped something: the re-encoded message differs by design.
             if let Message::Update(u) = &message
-                && (u.treat_as_withdraw.is_some() || !u.discarded.is_empty())
+                && (u.treat_as_withdraw.is_some() || !u.discarded.is_empty() || u.emptied)
             {
                 continue;
             }

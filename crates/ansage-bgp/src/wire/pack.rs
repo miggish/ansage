@@ -10,7 +10,7 @@ use std::iter::Peekable;
 use bytes::{BufMut, BytesMut};
 
 use super::{
-    Afi, EncodeError, MessageType, Negotiated, NextHop, PathAttr, Prefix, Safi,
+    Afi, EncodeError, HEADER_LEN, MessageType, Negotiated, NextHop, PathAttr, Prefix, Safi,
     attrs::{attr_flags, encode_attr_list, put_next_hop, type_code},
     header::{self, patch_u16},
 };
@@ -34,6 +34,28 @@ pub fn announce(
         buf.truncate(start);
     }
     result
+}
+
+/// Whether [`announce`] can send `prefix` with `attrs` and `next_hop` (an
+/// IPv4 one goes out as NEXT_HOP).
+pub fn fits(neg: &Negotiated, attrs: &[PathAttr], next_hop: &NextHop, prefix: &Prefix) -> bool {
+    let next_hop = match next_hop {
+        NextHop::V4(_) => 7,
+        // MP_REACH_NLRI: header, family, next hop with its length, reserved.
+        NextHop::V6 { link_local, .. } => 4 + 3 + 17 + 1 + link_local.map_or(0, |_| 16),
+    };
+    let bits = match prefix {
+        Prefix::V4(p) => p.prefix_len(),
+        Prefix::V6(p) => p.prefix_len(),
+    };
+    let nlri = 1 + usize::from(bits).div_ceil(8);
+    // With both length fields.
+    let max = neg.max_message_len() - (HEADER_LEN + 4 + next_hop + nlri);
+    // Encoding is only needed for sets near the limit.
+    let bound: usize = attrs.iter().map(PathAttr::size_bound).sum();
+    bound <= max
+        || encode_attrs(neg, attrs, |code| code != type_code::NEXT_HOP)
+            .is_ok_and(|bytes| bytes.len() <= max)
 }
 
 /// Appends UPDATEs withdrawing `prefixes`; returns the number of messages.
@@ -457,6 +479,75 @@ mod tests {
             .unwrap_err();
             assert_eq!(err, EncodeError::MissingNextHop);
             assert_eq!(&buf[..], b"keep");
+        }
+    }
+
+    #[test]
+    fn exactly_what_fits_can_be_announced() {
+        let global = "2001:db8::1".parse().unwrap();
+        let v6 = |link_local| NextHop::V6 { global, link_local };
+        let next_hops = [v6(None), v6(Some("fe80::1".parse().unwrap()))];
+        let prefixes: [Prefix; 4] = [
+            "0.0.0.0/0".parse().unwrap(),
+            "192.0.2.1/32".parse().unwrap(),
+            "2001:db8::/29".parse().unwrap(),
+            "2001:db8::1/128".parse().unwrap(),
+        ];
+        // Asks for 2-octet AS numbers and AS4_PATH, extended messages, and
+        // IPv4 over an IPv6 next hop.
+        for bits in 0..8 {
+            let neg = Negotiated {
+                four_octet_as: bits & 1 == 0,
+                extended_message: bits & 2 != 0,
+                ibgp: true,
+                extended_next_hop: bits & 4 != 0,
+            };
+            let per_asn = if neg.four_octet_as { 4 } else { 6 };
+            let limit = neg.max_message_len() / per_asn;
+            let mut seen = [false; 2];
+            let path = |len| {
+                vec![
+                    PathAttr::Origin(Origin::Igp),
+                    PathAttr::AsPath(AsPath::sequence(vec![70_000; len])),
+                ]
+            };
+            // Every size around the limit: the unknown attribute fills up
+            // what an AS number is too coarse for.
+            let largest = |len: &usize| fits(&neg, &path(*len), &next_hops[1], &prefixes[3]);
+            let first = (limit - 120..limit).find(|len| !largest(len)).unwrap();
+            let sizes = (first - 3..first + 20).flat_map(|len| (0..4).map(move |n| (len, n)));
+            for (len, fill) in sizes {
+                let mut attrs = path(len);
+                let classic = "192.0.2.9".parse().unwrap();
+                if !neg.extended_next_hop {
+                    attrs.push(PathAttr::NextHop(classic));
+                }
+                attrs.push(PathAttr::Unknown {
+                    flags: 0xC0,
+                    code: 99,
+                    value: vec![0; fill].into(),
+                });
+                let bytes = encode_attrs(&neg, &attrs, |_| true);
+                let bound: usize = attrs.iter().map(PathAttr::size_bound).sum();
+                assert!(bytes.is_err() || bytes.unwrap().len() <= bound);
+                for (prefix, next_hop) in prefixes
+                    .iter()
+                    .flat_map(|p| next_hops.iter().map(move |nh| (p, nh)))
+                {
+                    let used = if prefix.afi() == Afi::IPV4 && !neg.extended_next_hop {
+                        &NextHop::V4(classic)
+                    } else {
+                        next_hop
+                    };
+                    let fits = fits(&neg, &attrs, used, prefix);
+                    seen[usize::from(fits)] = true;
+                    let mut buf = BytesMut::new();
+                    let sent = announce(&mut buf, &neg, &attrs, Some(next_hop), &[*prefix]);
+                    let info = format!("{neg:?}, {len} AS numbers, {fill}, {prefix}");
+                    assert_eq!(fits, sent.is_ok(), "{info}");
+                }
+            }
+            assert_eq!(seen, [true; 2], "{neg:?}");
         }
     }
 }

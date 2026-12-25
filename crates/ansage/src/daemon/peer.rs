@@ -1,6 +1,8 @@
 //! The daemon's side of a running neighbor: its peer task, its entry in the
 //! listener and its handle for the control socket.
 
+use std::{net::SocketAddr, time::Duration};
+
 use crate::config::Neighbor;
 use tokio::{
     sync::{mpsc, watch},
@@ -35,14 +37,17 @@ impl Peer {
     /// Waits for the task to end (after `request_stop`).
     pub async fn join(self) {
         let addr = self.neighbor.socket_addr();
-        let abort = self.task.abort_handle();
-        if tokio::time::timeout(PEER_STOP_TIMEOUT, self.task)
-            .await
-            .is_err()
-        {
-            warn!(%addr, "peer task did not stop in time, aborting it");
-            abort.abort();
-        }
+        ended(self.task, addr, PEER_STOP_TIMEOUT).await;
+    }
+}
+
+/// Waits for `task` to end, by force after `limit`. It sends
+/// nothing to the RIB afterwards: a new task can take over its ID.
+async fn ended(mut task: JoinHandle<()>, addr: SocketAddr, limit: Duration) {
+    if tokio::time::timeout(limit, &mut task).await.is_err() {
+        warn!(%addr, "peer task did not stop in time, aborting it");
+        task.abort();
+        let _ = task.await;
     }
 }
 
@@ -93,9 +98,8 @@ impl Daemon {
         *self.handles.write().expect("never poisoned") = handles;
     }
 
-    /// Removes a stopped neighbor from the listener and forgets its RIB
-    /// settings.
-    pub(super) async fn forget(&self, peer: &Peer) {
+    /// Removes a neighbor that stops from the listener.
+    pub(super) fn unlisten(&self, peer: &Peer) {
         let address = peer.neighbor.address;
         let entry = self
             .listen_neighbors
@@ -107,12 +111,37 @@ impl Daemon {
         {
             warn!(%err, %address, "cannot remove the neighbor from the listener");
         }
+    }
+
+    /// Waits for a neighbor that stops, then removes its settings and routes
+    /// from the RIB: only now has its task sent its last message.
+    pub(super) async fn forget(&self, peer: Peer) {
+        let id = peer.id;
+        peer.join().await;
         let _ = self
             .rib
             .send(RibMsg::PeerSettings {
-                peer: peer.id,
+                peer: id,
                 settings: None,
             })
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_aborted_task_has_ended() {
+        let (tx, rx) = mpsc::channel::<()>(1);
+        let task = tokio::spawn(async move {
+            let _tx = tx;
+            std::future::pending().await
+        });
+        tokio::task::yield_now().await;
+        let limit = Duration::from_millis(10);
+        ended(task, "192.0.2.1:179".parse().unwrap(), limit).await;
+        assert!(rx.is_closed(), "the task cannot send any more");
     }
 }

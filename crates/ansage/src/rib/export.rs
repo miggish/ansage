@@ -1,9 +1,13 @@
 //! Routes to peers: dirty prefixes, export batches and the Adj-RIB-Out.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    net::{Ipv4Addr, Ipv6Addr},
+};
 
 use ansage_bgp::wire::{
-    Afi, AsPath, NextHop, Origin, PathAttr, Prefix, Prefix4, Prefix6, Safi, Update, attr_flags,
+    Afi, AsPath, Negotiated, NextHop, Origin, PathAttr, Prefix, Prefix4, Prefix6, Safi, Update,
+    attr_flags, pack,
 };
 use bytes::{Bytes, BytesMut};
 use tracing::{debug, info, warn};
@@ -11,7 +15,7 @@ use tracing::{debug, info, warn};
 use super::{
     DEFAULT_LOCAL_PREF, EXPORT_BATCH, Outbound, PeerState, PendingExport, Rib, family_index,
     msg::{Announce, ExportBatch, PeerMsg, PeerSettings},
-    pool::AttrId,
+    pool::{AttrId, TOO_LONG, storable},
     table::{Change, LOCAL, Route, SourceId},
 };
 use crate::{
@@ -22,8 +26,8 @@ use crate::{
 /// 0.0.0.0/0 and ::/0, for `default_route`.
 pub(super) fn default_routes() -> [Prefix; 2] {
     [
-        Prefix::V4(Prefix4::new(std::net::Ipv4Addr::UNSPECIFIED, 0).expect("valid")),
-        Prefix::V6(Prefix6::new(std::net::Ipv6Addr::UNSPECIFIED, 0).expect("valid")),
+        Prefix::V4(Prefix4::new(Ipv4Addr::UNSPECIFIED, 0).expect("valid")),
+        Prefix::V6(Prefix6::new(Ipv6Addr::UNSPECIFIED, 0).expect("valid")),
     ]
 }
 
@@ -31,21 +35,48 @@ pub(super) fn default_routes() -> [Prefix; 2] {
 /// for a session that is not up.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SessionView {
-    pub ibgp: bool,
+    pub negotiated: Negotiated,
     /// Negotiated, by family index.
     pub families: [bool; 2],
-    /// A next hop to send routes of the family with.
-    pub next_hops: [bool; 2],
+    /// The next hop routes of the family are sent with.
+    pub next_hops: [Option<NextHop>; 2],
 }
 
 impl SessionView {
+    /// For a session that is not up: the neighbor supports everything.
+    pub(super) fn assumed(ibgp: bool) -> Negotiated {
+        Negotiated {
+            four_octet_as: true,
+            extended_message: true,
+            ibgp,
+            extended_next_hop: true,
+        }
+    }
+
     pub(super) fn of(state: &PeerState) -> Self {
         let afis = [Afi::IPV4, Afi::IPV6];
         Self {
-            ibgp: state.up.info.negotiated.ibgp,
+            negotiated: state.up.info.negotiated,
             families: afis.map(|afi| state.negotiated(afi)),
-            next_hops: afis.map(|afi| !next_hop_missing(state, afi)),
+            next_hops: Self::next_hops(
+                state.up.next_hop_ipv4,
+                state.up.next_hop_ipv6,
+                state.up.next_hop_ipv6_link_local,
+                state.up.info.negotiated.extended_next_hop,
+            ),
         }
+    }
+
+    /// By family. IPv4 routes can also use the IPv6 next hop once extended
+    /// next hop (RFC 8950) is agreed.
+    pub(super) fn next_hops(
+        v4: Option<Ipv4Addr>,
+        v6: Option<Ipv6Addr>,
+        link_local: Option<Ipv6Addr>,
+        extended: bool,
+    ) -> [Option<NextHop>; 2] {
+        let v6 = v6.map(|global| NextHop::V6 { global, link_local });
+        [v4.map(NextHop::V4).or(v6.filter(|_| extended)), v6]
     }
 }
 
@@ -87,17 +118,9 @@ impl Decision {
     }
 }
 
-/// No next hop to send `afi` routes with. IPv4 routes can also use the IPv6
-/// next hop once extended next hop (RFC 8950) is agreed.
+/// No next hop to send `afi` routes with.
 fn next_hop_missing(state: &PeerState, afi: Afi) -> bool {
-    let v6_missing = state.up.next_hop_ipv6.is_none();
-    match afi {
-        Afi::IPV4 => {
-            state.up.next_hop_ipv4.is_none()
-                && (v6_missing || !state.up.info.negotiated.extended_next_hop)
-        }
-        _ => v6_missing,
-    }
+    SessionView::of(state).next_hops[family_index(afi)].is_none()
 }
 
 fn warn_missing_next_hops(state: &mut PeerState) {
@@ -161,9 +184,9 @@ fn export_attrs(
 /// Encodes an export batch into UPDATE messages.
 pub fn encode_batch(
     batch: &ExportBatch,
-    neg: &ansage_bgp::wire::Negotiated,
+    neg: &Negotiated,
 ) -> Result<Bytes, ansage_bgp::wire::EncodeError> {
-    use ansage_bgp::wire::{Message, pack};
+    use ansage_bgp::wire::Message;
     let mut buf = BytesMut::new();
     pack::withdraw(&mut buf, neg, &batch.withdraw)?;
     for group in &batch.announce {
@@ -220,6 +243,12 @@ impl Rib {
                 self.log.record_route(prefix, None, data);
             }
         }
+        self.recheck_exports(prefix, involves_local);
+    }
+
+    /// Re-evaluates `prefix` for every peer that may get it or has it.
+    /// `involves_local`: our own route is or was the best one.
+    pub(super) fn recheck_exports(&mut self, prefix: Prefix, involves_local: bool) {
         for state in self.peers.values_mut() {
             let dirty = match &state.settings.export {
                 // Nothing goes out, nothing to withdraw.
@@ -278,9 +307,9 @@ impl Rib {
         if !session.families[i] {
             return Decision::no("family not negotiated");
         }
-        if !session.next_hops[i] {
+        let Some(next_hop) = &session.next_hops[i] else {
             return Decision::no("no next hop for this family");
-        }
+        };
         let local_asn = self.config.local_asn;
         if settings.default_route && default_routes().contains(&prefix) {
             if !neighbors.provider_up() {
@@ -290,7 +319,7 @@ impl Rib {
                 PathAttr::Origin(Origin::Igp),
                 PathAttr::AsPath(AsPath::default()),
             ];
-            let mut out = export_attrs(attrs, local_asn, session.ibgp, false, 0);
+            let mut out = export_attrs(attrs, local_asn, session.negotiated.ibgp, false, 0);
             out.extend(policy::egress(settings.role, local_asn, &out));
             out.sort_by_key(PathAttr::type_code);
             return Decision::sent(out, "default_route", None);
@@ -309,6 +338,11 @@ impl Rib {
             Export::Own => None,
             Export::Filter(filter) => Some(filter),
         };
+        // RFC 4271 §9.1.2.1: a route we cannot forward to is not usable. It
+        // stays a candidate for when its next hop is back.
+        if !own && self.next_hop_unreachable(best) {
+            return Decision::no("next hop unreachable");
+        }
         let attrs = self.pool.attrs(best.attrs);
         let source = neighbors.policy_source(best.source);
         if let Err(reason) = policy::guard(source, settings.role, &attrs) {
@@ -337,12 +371,26 @@ impl Rib {
         } else {
             0
         };
-        let mut out = export_attrs(attrs, local_asn, session.ibgp, !own, extra_prepend);
+        let ibgp = session.negotiated.ibgp;
+        let mut out = export_attrs(attrs, local_asn, ibgp, !own, extra_prepend);
         if let (Some(filter), Some(i)) = (filter, rule) {
             policy::apply(&filter.rules[i], &mut out, local_asn);
         }
         out.extend(policy::egress(settings.role, local_asn, &out));
         out.sort_by_key(PathAttr::type_code);
+        let too_long = if !pack::fits(&session.negotiated, &out, next_hop, &prefix) {
+            Some("attributes too long for a message to this neighbor")
+        } else if !storable(&out) {
+            Some(TOO_LONG)
+        } else {
+            None
+        };
+        if let Some(reason) = too_long {
+            return Decision {
+                rule,
+                ..Decision::no(reason)
+            };
+        }
         let reason = if filter.is_some() {
             "accepted by the export filter"
         } else {
@@ -395,7 +443,7 @@ impl Rib {
             for (prefix, (decision, own)) in decided {
                 let Decision {
                     attrs: wanted,
-                    reason,
+                    mut reason,
                     rule,
                 } = decision;
                 let refresh = matches!(
@@ -403,7 +451,13 @@ impl Rib {
                     Some(PendingExport::Refresh)
                 );
                 // The Adj-RIB-Out holds a reference to each set it names.
-                let wanted = wanted.map(|attrs| self.pool.intern(&attrs, None));
+                let wanted = wanted.and_then(|attrs| {
+                    let id = self.pool.intern(&attrs, None);
+                    if id.is_err() {
+                        reason = TOO_LONG;
+                    }
+                    id.ok()
+                });
                 let current = state.out.advertised.get(&prefix).copied();
                 if wanted == current && !(refresh && wanted.is_some()) {
                     if let Some(id) = wanted {

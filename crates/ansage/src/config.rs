@@ -23,13 +23,70 @@ pub enum ConfigError {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("parsing {path}: {source}")]
+    #[error("parsing {path}: {summary}")]
     Parse {
         path: PathBuf,
-        source: toml::de::Error,
+        /// Where and what, without text from the file: logs and control
+        /// clients get it.
+        summary: String,
+        line: Option<usize>,
+        source: Box<toml::de::Error>,
     },
     #[error("{0}")]
     Invalid(String),
+}
+
+impl ConfigError {
+    fn parse(path: &Path, text: &str, source: toml::de::Error) -> Self {
+        let mut summary = String::new();
+        let mut line = None;
+        if let Some(span) = source.span() {
+            let before = &text[..text.floor_char_boundary(span.start)];
+            let number = before.matches('\n').count() + 1;
+            let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+            summary = format!("line {number}, column {column}: ");
+            line = Some(number);
+        }
+        summary += &without_value(source.message());
+        Self::Parse {
+            path: path.to_owned(),
+            summary,
+            line,
+            source: Box::new(source),
+        }
+    }
+
+    /// With the line of the file that is wrong, which can hold a password:
+    /// only for whoever just read the file.
+    pub fn with_source(&self) -> String {
+        match self {
+            Self::Parse { path, source, .. } => format!("parsing {}: {source}", path.display()),
+            _ => self.to_string(),
+        }
+    }
+}
+
+/// What is wrong, without the value that serde quotes. For every setting: a
+/// password's key can be written in several ways, and its value is only ever
+/// quoted for having the wrong type. Other messages are fixed texts of the
+/// parser, name a key, or are our own about settings that are no secret.
+fn without_value(message: &str) -> String {
+    for kind in [
+        "invalid type",
+        "invalid value",
+        "invalid length",
+        "unknown variant",
+    ] {
+        if message.starts_with(kind) {
+            // Serde ends with what it expected, which is our text.
+            let expected = message.rsplit_once(", expected ").map(|(_, e)| e);
+            return match expected {
+                Some(expected) => format!("{kind}, expected {expected}"),
+                None => kind.into(),
+            };
+        }
+    }
+    message.into()
 }
 
 // Retain the exact source for timed reload recovery. It may contain inline
@@ -742,10 +799,8 @@ impl Config {
             path: path.to_owned(),
             source,
         })?;
-        let config: Config = toml::from_str(&text).map_err(|source| ConfigError::Parse {
-            path: path.to_owned(),
-            source,
-        })?;
+        let config: Config =
+            toml::from_str(&text).map_err(|source| ConfigError::parse(path, &text, source))?;
         config.validate()?;
         Ok(config)
     }
@@ -755,10 +810,8 @@ impl Config {
     }
 
     pub(crate) fn from_source(path: &Path, text: String) -> Result<Self, ConfigError> {
-        let mut config: Config = toml::from_str(&text).map_err(|source| ConfigError::Parse {
-            path: path.to_owned(),
-            source,
-        })?;
+        let mut config: Config =
+            toml::from_str(&text).map_err(|source| ConfigError::parse(path, &text, source))?;
         config.read_password_files(path.parent().unwrap_or(Path::new(".")))?;
         config.validate()?;
         config.original = ConfigText(text);
@@ -1136,10 +1189,8 @@ mod tests {
     }
 
     fn parse_in(text: &str, base: &Path) -> Result<Config, ConfigError> {
-        let mut config: Config = toml::from_str(text).map_err(|source| ConfigError::Parse {
-            path: "test.toml".into(),
-            source,
-        })?;
+        let mut config: Config = toml::from_str(text)
+            .map_err(|source| ConfigError::parse(Path::new("test.toml"), text, source))?;
         config.read_password_files(base)?;
         config.validate()?;
         Ok(config)
@@ -1149,6 +1200,37 @@ mod tests {
 
     fn neighbor_with(extra: &str) -> String {
         format!("{BASE}[[neighbor]]\naddress = \"192.0.2.2\"\nasn = 64501\n{extra}\n")
+    }
+
+    #[test]
+    fn parse_errors_do_not_quote_passwords() {
+        for value in ["\"hunter2\" x", "\"hunter2", "hunter2", "['hunter2']"] {
+            let err = parse(&neighbor_with(&format!("password = {value}"))).unwrap_err();
+            let text = err.to_string();
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(text.contains("test.toml: line 6, column "), "{text}");
+            assert!(err.with_source().contains("hunter2"));
+        }
+        for line in [
+            "password = 271828",
+            "\"pass\\u0077ord\" = 271828",
+            "password = \"\"\"\n271828\"\"\" x",
+            "hold_time = \"271828, expected x\"",
+            "role = \"271828\"",
+        ] {
+            let err = parse(&neighbor_with(line)).unwrap_err();
+            assert!(!err.to_string().contains("271828"), "{err}");
+        }
+
+        // Other errors still say what is wrong.
+        let err = parse(&neighbor_with("hold_time = \"x\"")).unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("line 6, column 13: invalid type, expected u16"),
+            "{text}"
+        );
+        let err = parse(&neighbor_with("holdtime = 1")).unwrap_err();
+        assert!(err.to_string().contains("unknown field `holdtime`"));
     }
 
     #[test]

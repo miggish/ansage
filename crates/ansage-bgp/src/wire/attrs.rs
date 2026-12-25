@@ -212,6 +212,25 @@ fn expected_flags(code: u8) -> Option<u8> {
 }
 
 impl PathAttr {
+    /// At least the encoded size, whatever the session negotiated. Includes
+    /// the AS4_PATH and AS4_AGGREGATOR that 2-octet neighbors get.
+    pub fn size_bound(&self) -> usize {
+        const SMALL: usize = 32;
+        SMALL
+            + match self {
+                PathAttr::AsPath(path) | PathAttr::As4Path(path) => path
+                    .segments
+                    .iter()
+                    // 2 + 4 octets per AS number, 2 + 2 for every 255.
+                    .map(|s| 7 * s.asns.len() + 4)
+                    .sum(),
+                PathAttr::Communities(list) => 4 * list.len(),
+                PathAttr::LargeCommunities(list) => 12 * list.len(),
+                PathAttr::Unknown { value, .. } => value.len(),
+                _ => 0,
+            }
+    }
+
     pub fn type_code(&self) -> u8 {
         match self {
             PathAttr::Origin(_) => ORIGIN,
@@ -488,6 +507,11 @@ pub(crate) struct Attributes {
 impl Attributes {
     pub(crate) fn has(&self, code: u8) -> bool {
         self.seen[usize::from(code / 64)] & (1 << (code % 64)) != 0
+    }
+
+    /// Number of different attributes in the message, kept or not.
+    pub(crate) fn received(&self) -> usize {
+        self.seen.iter().map(|w| w.count_ones() as usize).sum()
     }
 
     fn mark(&mut self, code: u8) {

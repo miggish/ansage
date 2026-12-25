@@ -49,8 +49,13 @@ pub(super) async fn events(
             _ = tick.tick() => {}
         }
         let current = ctx.peers();
-        let ids = |p: &[PeerHandle]| p.iter().map(|h| h.neighbor.id).collect::<Vec<_>>();
-        let reloaded = ids(&current) != ids(&peers);
+        // A reload can restart a neighbor under the same ID: its status then
+        // comes through a new channel.
+        let same = |a: &PeerHandle, b: &PeerHandle| {
+            a.neighbor.id == b.neighbor.id && a.status.same_channel(&b.status)
+        };
+        let reloaded =
+            current.len() != peers.len() || !current.iter().zip(&peers).all(|(a, b)| same(a, b));
         if reloaded {
             peers = current;
             for p in &mut peers {

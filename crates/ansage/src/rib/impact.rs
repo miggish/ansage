@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ansage_bgp::wire::Prefix;
+use ansage_bgp::wire::{Negotiated, Prefix};
 use serde::Serialize;
 
 use super::{
@@ -57,6 +57,11 @@ pub struct Target {
     pub withdraw: Vec<Prefix>,
     pub managed: Vec<Prefix>,
     pub install_families: [bool; 2],
+    /// The new value if it changes. Which next hops the kernel then reaches
+    /// is only known after the reload.
+    pub resolve_via_default: Option<bool>,
+    /// ansage's routes move to another kernel table.
+    pub table_changes: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -82,6 +87,9 @@ pub struct TargetNeighbor {
     pub next_hop_ipv4: Option<Ipv4Addr>,
     pub next_hop_ipv6: Option<Ipv6Addr>,
     pub next_hop_ipv6_link_local: Option<Ipv6Addr>,
+    /// The running session found its link-local next hop itself (if any), and
+    /// the next one will too.
+    pub finds_link_local: bool,
     pub extended_next_hop: bool,
 }
 
@@ -334,7 +342,7 @@ impl Planned {
         let session = match prefix {
             Some(p) => {
                 let i = family_index(p.afi());
-                self.session.families[i] && self.session.next_hops[i]
+                self.session.families[i] && self.session.next_hops[i].is_some()
             }
             None => true,
         };
@@ -360,18 +368,22 @@ impl Rib {
         // Our address on a session that is down has the neighbor's family.
         let local = state.map_or(target.address.ip(), |s| s.up.local_addr);
         let (v4, v6) = peer::next_hops(target.next_hop_ipv4, target.next_hop_ipv6, local);
+        let link_local = target.next_hop_ipv6_link_local.or_else(|| {
+            let found = state.filter(|_| target.finds_link_local && v6.is_some())?;
+            found.up.next_hop_ipv6_link_local
+        });
         let hypothetical = SessionView {
-            ibgp,
+            negotiated: state.map_or(SessionView::assumed(ibgp), |s| Negotiated {
+                ibgp,
+                ..s.up.info.negotiated
+            }),
             families: state.map_or([true; 2], |s| SessionView::of(s).families),
-            next_hops: [
-                v4.is_some() || (v6.is_some() && target.extended_next_hop),
-                v6.is_some(),
-            ],
+            next_hops: SessionView::next_hops(v4, v6, link_local, target.extended_next_hop),
         };
         let (session, next_hop_changed) = match state {
             Some(state) if target.change == Restarted => {
-                let v6_changed = state.up.next_hop_ipv6 != v6
-                    || state.up.next_hop_ipv6_link_local != target.next_hop_ipv6_link_local;
+                let v6_changed =
+                    state.up.next_hop_ipv6 != v6 || state.up.next_hop_ipv6_link_local != link_local;
                 let v4_changed = state.up.next_hop_ipv4 != v4 || (v4.is_none() && v6_changed);
                 (hypothetical, [v4_changed, v6_changed])
             }
@@ -406,7 +418,9 @@ impl Rib {
                     Stored::Refiltered(old.import.clone(), new.import.clone())
                 };
                 // The new settings may let a session come up that could not.
-                let more = if target.change == Restarted && state.is_none() {
+                let more = if target.change == Restarted && state.is_none()
+                    || old.import != new.import && self.too_long.contains(&target.peer)
+                {
                     any()
                 } else {
                     widened(&old.import, &new.import, source)
@@ -542,7 +556,9 @@ impl Rib {
                 Refiltered::Same => after.push(route),
                 Refiltered::Changed(attrs) => {
                     let next_hop = self.pool.mp_next_hop(route.attrs).cloned();
-                    let attrs = self.pool.intern(&attrs, next_hop.as_ref());
+                    let Ok(attrs) = self.pool.intern(&attrs, next_hop.as_ref()) else {
+                        continue;
+                    };
                     interned.push(attrs);
                     after.push(Route { attrs, ..route });
                 }
@@ -556,7 +572,7 @@ impl Rib {
             received.after += 1;
         }
         if plan.announce.contains(&prefix) && !after.iter().any(|r| r.source == LOCAL) {
-            let attrs = self.pool.intern(&self.own_attrs(&prefix), None);
+            let attrs = self.intern_own(&prefix);
             interned.push(attrs);
             after.push(Route {
                 source: LOCAL,
@@ -583,6 +599,27 @@ impl Rib {
             unknown.clear();
         }
 
+        // Next hops that new kernel settings may turn (un)reachable: the best
+        // route may stop being usable, or another one become the best. With
+        // another table, that can happen where one of our routes covers the
+        // next hop.
+        let covered = |route: Route| {
+            let hop = self.pool.gateway(route.attrs, None);
+            hop.is_some_and(|hop| self.longest_match(hop.addr).is_some())
+        };
+        let turns = |route: Route| {
+            let unreachable = self.next_hop_unreachable(route);
+            route.source != LOCAL
+                && (run.target.resolve_via_default == Some(unreachable)
+                    || run.target.table_changes && (unreachable || covered(route)))
+        };
+        let unresolved = self.fib.is_some()
+            && !local(best)
+            && (best.is_some_and(turns)
+                || after
+                    .iter()
+                    .any(|&r| self.next_hop_unreachable(r) && turns(r)));
+
         let mut own = (local(before) || local(best)).then(|| OwnImpact {
             prefix: prefix.to_string(),
             announced_now: local(before),
@@ -600,10 +637,10 @@ impl Rib {
                 {
                     self.decide(self, n.peer, old, n.session, prefix, before)
                         .attrs
-                        .map(|attrs| {
-                            let id = self.pool.intern(&attrs, None);
+                        .and_then(|attrs| {
+                            let id = self.pool.intern(&attrs, None).ok()?;
                             interned.push(id);
-                            id
+                            Some(id)
                         })
                 }
                 _ => None,
@@ -618,20 +655,26 @@ impl Rib {
             // Does not depend on any route.
             let originated = default && n.settings.default_route;
             let steady = same && n.change == NeighborChange::None && !originated;
+            // Without looking at next hops, unlike `get`.
+            let could_get = |r: &Route| {
+                let from = plan.by_id.get(&r.source);
+                from.is_some_and(|&from| n.could_get(&plan.neighbors[from], Some(&prefix)))
+            };
             let uncertain = !originated
-                && !unknown.is_empty()
                 && n.settings.export.learned()
-                && (after.iter().any(|&r| get(Some(r)).is_some())
-                    || unknown.iter().any(|from| n.could_get(from, Some(&prefix))));
+                && (!unknown.is_empty()
+                    && (after.iter().any(|&r| get(Some(r)).is_some())
+                        || unknown.iter().any(|from| n.could_get(from, Some(&prefix))))
+                    || unresolved && (now.is_some() || after.iter().any(could_get)));
             let then = if uncertain {
                 None
             } else if steady {
                 Some(now)
             } else {
-                Some(get(best).map(|attrs| {
-                    let id = self.pool.intern(&attrs, None);
+                Some(get(best).and_then(|attrs| {
+                    let id = self.pool.intern(&attrs, None).ok()?;
                     interned.push(id);
-                    id
+                    Some(id)
                 }))
             };
             if let Some(own) = &mut own {
@@ -664,7 +707,7 @@ impl Rib {
                 && !self.protected.contains(&prefix)
                 && !plan.protected.contains(&prefix);
             let uncertain = open
-                && !unknown.is_empty()
+                && (!unknown.is_empty() || unresolved)
                 && (unknown.iter().any(|n| n.settings.install)
                     || after.iter().any(|r| installs(r.source)));
             let hop = best

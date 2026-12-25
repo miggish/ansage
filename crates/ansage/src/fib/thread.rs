@@ -142,12 +142,14 @@ pub(super) fn run<K: Kernel>(
         }
         Err(err) => error!(%err, "cannot read what an earlier run left in the kernel"),
     }
+    // Returns when to try again, if the kernel refused to delete something.
     let end_adoption = |fib: &mut Fib<K>, why: &str| {
         let left = fib.end_adoption();
         info!(
             left,
             "{why}: kernel routes of the earlier run not sent again removed"
         );
+        fib.adopting().then(|| Instant::now() + SWEEP_INTERVAL)
     };
     let settings = fib.settings();
     info!(
@@ -180,7 +182,7 @@ pub(super) fn run<K: Kernel>(
             Ok(FibMsg::Query(query)) => fib.answer(query),
             Ok(FibMsg::Synced) => {
                 if adopt_until.take().is_some() {
-                    end_adoption(&mut fib, "neighbors in sync");
+                    adopt_until = end_adoption(&mut fib, "neighbors in sync");
                 }
             }
             Ok(FibMsg::KernelChanged) => {
@@ -199,20 +201,18 @@ pub(super) fn run<K: Kernel>(
                 let _ = done.send(());
                 return;
             }
-            Err(std_mpsc::RecvTimeoutError::Timeout) => {
-                let now = Instant::now();
-                if adopt_until.is_some_and(|at| at <= now) {
-                    adopt_until = None;
-                    end_adoption(&mut fib, "waited long enough");
-                }
-                if next_sweep.is_some_and(|at| at <= now) || resolve_at.is_some_and(|at| at <= now)
-                {
-                    next_sweep = None;
-                    resolve_at = None;
-                    fib.refresh();
-                }
-            }
+            Err(std_mpsc::RecvTimeoutError::Timeout) => {}
             Err(std_mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        // Also when messages keep coming.
+        let now = Instant::now();
+        if adopt_until.is_some_and(|at| at <= now) {
+            adopt_until = end_adoption(&mut fib, "waited long enough");
+        }
+        if next_sweep.is_some_and(|at| at <= now) || resolve_at.is_some_and(|at| at <= now) {
+            next_sweep = None;
+            resolve_at = None;
+            fib.refresh();
         }
         // Blocks only while the RIB's queue is full; the RIB never waits
         // for us, so this always ends. Reachability first: the RIB decides

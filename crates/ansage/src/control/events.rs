@@ -14,7 +14,7 @@ use super::{
     proto::{HistoryReply, HistoryRequest, WatchRequest},
 };
 use crate::{
-    history::{Filter, Item, ItemJson, Match, Query, past, time},
+    history::{Address, Filter, Item, ItemJson, Match, Query, past, time},
     peer::status::Timestamp,
     rib::SourceId,
 };
@@ -115,12 +115,21 @@ pub(super) async fn history(
 fn past_neighbors(
     ctx: &Context,
     wanted: &str,
-) -> Result<(Option<Vec<SourceId>>, Vec<String>), String> {
-    let old: Option<IpAddr> = wanted
+) -> Result<(Option<Vec<SourceId>>, Vec<Address>), String> {
+    let exact = |addr: SocketAddr| Address {
+        ip: addr.ip().to_string(),
+        port: Some(addr.port()),
+    };
+    let any_port = |ip: IpAddr| Address {
+        ip: ip.to_string(),
+        port: None,
+    };
+    let old = wanted
         .parse()
-        .ok()
-        .or_else(|| Some(wanted.parse::<SocketAddr>().ok()?.ip()));
-    let ids = match (neighbors(ctx, Some(wanted)), old) {
+        .map(any_port)
+        .or_else(|_| wanted.parse().map(exact))
+        .ok();
+    let ids = match (neighbors(ctx, Some(wanted)), &old) {
         (Err(_), Some(_)) if ctx.disk.is_some() => Some(Vec::new()),
         (ids, _) => ids?,
     };
@@ -128,8 +137,8 @@ fn past_neighbors(
     let current = ids
         .iter()
         .flatten()
-        .filter_map(|id| Some(names.get(id)?.ip()));
-    let addresses = current.chain(old).map(|ip| ip.to_string()).collect();
+        .filter_map(|id| names.get(id).copied().map(exact));
+    let addresses = current.chain(old).collect();
     Ok((ids, addresses))
 }
 

@@ -2,16 +2,20 @@
 //! best path, kernel, and the export to every neighbor. The same checks,
 //! filters and decisions as for real routes; nothing changes.
 
-use std::{collections::BTreeMap, net::IpAddr};
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 
 use ansage_bgp::wire::{AsPath, LargeCommunity, NextHop, Origin, PathAttr, Prefix};
 
 use super::{
-    Rib,
+    PeerState, Rib,
     export::{Neighbors, SessionView},
     family_index,
     import::reserved,
     msg::{PeerSettings, RouteInfo},
+    pool::TOO_LONG,
     prefer,
     table::{LOCAL, Prefer, Route, SourceId},
 };
@@ -171,6 +175,11 @@ impl Rib {
             trace.import = Some(rejected("multicast or reserved prefix", None));
             return Ok(trace);
         }
+        let negotiated = |state: &PeerState| state.negotiated(prefix.afi());
+        if !self.peers.get(&peer).is_none_or(negotiated) {
+            trace.import = Some(rejected("family not negotiated", None));
+            return Ok(trace);
+        }
         if settings.import == Import::None {
             trace.import = Some(rejected("import none", None));
             return Ok(trace);
@@ -216,11 +225,13 @@ impl Rib {
                 (changed, import)
             }
         };
-        trace.import = Some(import);
-
         // Best path with the tested route in place of what the neighbor has
         // now; the pool reference is dropped again below.
-        let id = self.pool.intern(&stored, mp_next_hop.as_ref());
+        let Ok(id) = self.pool.intern(&stored, mp_next_hop.as_ref()) else {
+            trace.import = Some(rejected(TOO_LONG, import.rule));
+            return Ok(trace);
+        };
+        trace.import = Some(import);
         let tested = Route {
             source: peer,
             attrs: id,
@@ -312,8 +323,8 @@ impl Rib {
         }
     }
 
-    /// Why the best route `route` of `prefix` would (not) be installed; the
-    /// next hop's reachability is not checked.
+    /// Why the best route `route` of `prefix` would (not) be installed. The
+    /// kernel is not asked about a next hop that no stored route uses.
     fn kernel_reason(&self, prefix: Prefix, route: Route) -> KernelTrace {
         if route.source == LOCAL {
             KernelTrace::no("our own prefix")
@@ -328,6 +339,8 @@ impl Rib {
             .is_some_and(|s| s.install)
         {
             KernelTrace::no("install = false for this neighbor")
+        } else if self.next_hop_unreachable(route) {
+            KernelTrace::no("next hop unreachable")
         } else {
             KernelTrace {
                 installed: true,
@@ -346,9 +359,15 @@ impl Rib {
                     Some(state) => (SessionView::of(state), &state.settings, true),
                     None => (
                         SessionView {
-                            ibgp: settings.asn == self.config.local_asn,
+                            negotiated: SessionView::assumed(settings.asn == self.config.local_asn),
                             families: [true; 2],
-                            next_hops: [true; 2],
+                            next_hops: [
+                                Some(NextHop::V4(Ipv4Addr::UNSPECIFIED)),
+                                Some(NextHop::V6 {
+                                    global: Ipv6Addr::UNSPECIFIED,
+                                    link_local: None,
+                                }),
+                            ],
                         },
                         settings,
                         false,

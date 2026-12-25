@@ -14,7 +14,7 @@ use tracing::info;
 
 use super::{
     FIB_BATCH, Rib, family_index, prefer,
-    table::{LOCAL, Route, SourceId},
+    table::{Change, LOCAL, Route, SourceId},
 };
 use crate::fib::{FibMsg, Gateway};
 
@@ -107,19 +107,23 @@ impl Rib {
                 pool.gateway(route.attrs, (prefer.info)(route.source).oif)
                     .is_some_and(|hop| changed.contains(&hop))
             };
+            let used = |change: &Change| change.after.as_ref().is_some_and(affected);
             self.v4.rerank(affected, &prefer, |p, change| {
-                reranked.push((Prefix::V4(p), change));
+                reranked.push((Prefix::V4(p), change, used(&change)));
             });
             self.v6.rerank(affected, &prefer, |p, change| {
-                reranked.push((Prefix::V6(p), change));
+                reranked.push((Prefix::V6(p), change, used(&change)));
             });
         }
-        for (prefix, change) in reranked {
+        for (prefix, change, used) in reranked {
             if let Some(fib) = &mut self.fib {
                 fib.dirty.insert(prefix);
             }
             if change.best_changed() {
                 self.mark_dirty(prefix, change);
+            } else if used {
+                // The same route can be announced again, or no longer.
+                self.recheck_exports(prefix, false);
             }
         }
     }
@@ -152,6 +156,16 @@ impl Rib {
             return None;
         }
         self.route_next_hop(prefix, best)
+    }
+
+    /// Whether the kernel cannot reach the next hop of the learned `route`
+    /// (only known with `[kernel]`).
+    pub(super) fn next_hop_unreachable(&self, route: Route) -> bool {
+        !self.unreachable.is_empty()
+            && self
+                .pool
+                .gateway(route.attrs, self.source_oif(route.source))
+                .is_some_and(|hop| self.unreachable.contains(&hop))
     }
 
     /// Where the kernel can forward to for `route`, if it reaches that.

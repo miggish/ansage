@@ -46,7 +46,7 @@ use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use self::status::{PeerCommand, PeerCounters, Reporter};
 use crate::rib::{self, PeerMsg, PeerUp, RibMsg, SourceId};
@@ -166,7 +166,7 @@ pub async fn run(
     // Events for the RIB, in order.
     let mut pending: VecDeque<RibMsg> = VecDeque::new();
     // Messages from the RIB for the current session.
-    let mut from_rib: Option<mpsc::Receiver<PeerMsg>> = None;
+    let mut from_rib: Option<mpsc::UnboundedReceiver<PeerMsg>> = None;
     // Set while an export waits for room in the data queue (a clone of its
     // sender, so the wait does not borrow `conn`).
     let mut waiting_for_room: Option<mpsc::Sender<Bytes>> = None;
@@ -230,7 +230,7 @@ pub async fn run(
                     status::bump(&counters.established);
                     if let Some(c) = &conn {
                         _crash_reg = Some(register_crash(c, &peer, fsm.negotiated()));
-                        let (tx, rx) = mpsc::channel(2);
+                        let (tx, rx) = mpsc::unbounded_channel();
                         let (next_hop_ipv4, next_hop_ipv6) =
                             next_hops(config.next_hop_ipv4, config.next_hop_ipv6, c.local.ip());
                         let link = shared_link(c.local, config.addr.ip());
@@ -379,7 +379,13 @@ pub async fn run(
                                 }
                                 fsm.update_sent(Instant::now());
                             }
-                            Err(err) => warn!(%err, "cannot encode routes"),
+                            // The RIB counts them as sent: only a new
+                            // session makes both sides agree again.
+                            Err(err) => {
+                                error!(%err, "cannot encode routes, restarting the session");
+                                fsm.handle(Event::Reset, Instant::now(), &mut actions);
+                                continue;
+                            }
                         }
                         if c.data.capacity() > 0 {
                             pending.push_back(RibMsg::Ready { peer: id });
@@ -390,9 +396,15 @@ pub async fn run(
                 }
                 Some(PeerMsg::RouteRefresh(families)) => {
                     if let Some(c) = &conn {
-                        for afi in families {
+                        let neg = fsm.negotiated();
+                        let queued = families.into_iter().all(|afi| {
                             let refresh = RouteRefresh { afi, subtype: 0, safi: Safi::UNICAST };
-                            c.send_control(&Message::RouteRefresh(refresh), fsm.negotiated());
+                            c.send_control(&Message::RouteRefresh(refresh), neg)
+                        });
+                        // Routes of the old import policy would stay.
+                        if !queued {
+                            error!("cannot ask for the routes again, restarting the session");
+                            fsm.handle(Event::Reset, Instant::now(), &mut actions);
                         }
                     }
                 }
@@ -576,7 +588,7 @@ fn reject(stream: TcpStream, reason: RejectReason, counters: Arc<PeerCounters>) 
     }
 }
 
-async fn recv(rx: &mut Option<mpsc::Receiver<PeerMsg>>) -> Option<PeerMsg> {
+async fn recv(rx: &mut Option<mpsc::UnboundedReceiver<PeerMsg>>) -> Option<PeerMsg> {
     match rx {
         Some(rx) => rx.recv().await,
         None => std::future::pending().await,
