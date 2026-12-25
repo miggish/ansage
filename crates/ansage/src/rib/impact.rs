@@ -334,7 +334,7 @@ impl Planned {
         let session = match prefix {
             Some(p) => {
                 let i = family_index(p.afi());
-                self.session.families[i] && self.session.next_hops[i]
+                self.session.families[i] && self.session.next_hops[i].is_some()
             }
             None => true,
         };
@@ -366,10 +366,12 @@ impl Rib {
                 ..s.up.info.negotiated
             }),
             families: state.map_or([true; 2], |s| SessionView::of(s).families),
-            next_hops: [
-                v4.is_some() || (v6.is_some() && target.extended_next_hop),
-                v6.is_some(),
-            ],
+            next_hops: SessionView::next_hops(
+                v4,
+                v6,
+                target.next_hop_ipv6_link_local,
+                target.extended_next_hop,
+            ),
         };
         let (session, next_hop_changed) = match state {
             Some(state) if target.change == Restarted => {

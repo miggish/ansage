@@ -3083,3 +3083,51 @@ fn an_unreachable_backup_does_not_recheck_exports() {
         }
     }
 }
+
+#[test]
+fn trace_and_export_agree_on_paths_too_long_to_store() {
+    let (mut rib, _rxs) = transit_rib();
+    let up = &mut rib.peers.get_mut(&2).unwrap().up;
+    up.info.negotiated.four_octet_as = false;
+    up.info.negotiated.extended_message = true;
+    // Stored with room for less than our own AS number.
+    let mut path = vec![1; 16_351];
+    path[0] = 64501;
+    let update = learned(&path, &["8.8.8.0/24"]);
+    let got = step(&mut rib, vec![RibMsg::Update { peer: 1, update }]);
+    assert!(sent(&got[&2], "8.8.8.0/24").is_none());
+    let query = TestQuery::Prefix(p("8.8.8.0/24"));
+    let trace = rib.trace(query).unwrap();
+    assert_eq!(trace.candidates.len(), 1);
+    let export = trace.exports.iter().find(|e| e.peer == 2).unwrap();
+    assert!(!export.sent);
+    assert_eq!(export.reason, "attributes too long");
+}
+
+#[test]
+fn trace_knows_the_families_of_the_session() {
+    let (mut rib, _rxs) = transit_rib();
+    let up = &mut rib.peers.get_mut(&2).unwrap().up;
+    up.info.families = vec![(Afi::IPV6, Safi::UNICAST)];
+    let trace = rib
+        .trace(test_route("127.0.0.2", "203.0.113.0/24", &[64510]))
+        .unwrap();
+    let import = trace.import.unwrap();
+    assert!(!import.accepted);
+    assert_eq!(import.reason, "family not negotiated");
+}
+
+#[test]
+fn trace_knows_unreachable_next_hops() {
+    let (mut rib, _fib) = rib_with_fib();
+    let (up1, _rx) = up(1, 64501);
+    let update = learned(&[64501], &["198.51.100.0/24"]);
+    run(&mut rib, vec![up1, RibMsg::Update { peer: 1, update }]);
+    let hop = Gateway::new(a4("127.0.0.2"), None, None);
+    for (reachable, reason) in [(false, "next hop unreachable"), (true, "installed")] {
+        run(&mut rib, vec![RibMsg::NextHops(vec![(hop, reachable)])]);
+        let query = TestQuery::Prefix(p("198.51.100.0/24"));
+        let kernel = rib.trace(query).unwrap().kernel;
+        assert_eq!((kernel.installed, kernel.reason), (reachable, reason));
+    }
+}

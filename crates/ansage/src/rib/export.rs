@@ -1,6 +1,9 @@
 //! Routes to peers: dirty prefixes, export batches and the Adj-RIB-Out.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    net::{Ipv4Addr, Ipv6Addr},
+};
 
 use ansage_bgp::wire::{
     Afi, AsPath, Negotiated, NextHop, Origin, PathAttr, Prefix, Prefix4, Prefix6, Safi, Update,
@@ -12,7 +15,7 @@ use tracing::{debug, info, warn};
 use super::{
     DEFAULT_LOCAL_PREF, EXPORT_BATCH, Outbound, PeerState, PendingExport, Rib, family_index,
     msg::{Announce, ExportBatch, PeerMsg, PeerSettings},
-    pool::{AttrId, TOO_LONG},
+    pool::{AttrId, TOO_LONG, storable},
     table::{Change, LOCAL, Route, SourceId},
 };
 use crate::{
@@ -23,8 +26,8 @@ use crate::{
 /// 0.0.0.0/0 and ::/0, for `default_route`.
 pub(super) fn default_routes() -> [Prefix; 2] {
     [
-        Prefix::V4(Prefix4::new(std::net::Ipv4Addr::UNSPECIFIED, 0).expect("valid")),
-        Prefix::V6(Prefix6::new(std::net::Ipv6Addr::UNSPECIFIED, 0).expect("valid")),
+        Prefix::V4(Prefix4::new(Ipv4Addr::UNSPECIFIED, 0).expect("valid")),
+        Prefix::V6(Prefix6::new(Ipv6Addr::UNSPECIFIED, 0).expect("valid")),
     ]
 }
 
@@ -35,8 +38,8 @@ pub(super) struct SessionView {
     pub negotiated: Negotiated,
     /// Negotiated, by family index.
     pub families: [bool; 2],
-    /// A next hop to send routes of the family with.
-    pub next_hops: [bool; 2],
+    /// The next hop routes of the family are sent with.
+    pub next_hops: [Option<NextHop>; 2],
 }
 
 impl SessionView {
@@ -55,8 +58,25 @@ impl SessionView {
         Self {
             negotiated: state.up.info.negotiated,
             families: afis.map(|afi| state.negotiated(afi)),
-            next_hops: afis.map(|afi| !next_hop_missing(state, afi)),
+            next_hops: Self::next_hops(
+                state.up.next_hop_ipv4,
+                state.up.next_hop_ipv6,
+                state.up.next_hop_ipv6_link_local,
+                state.up.info.negotiated.extended_next_hop,
+            ),
         }
+    }
+
+    /// By family. IPv4 routes can also use the IPv6 next hop once extended
+    /// next hop (RFC 8950) is agreed.
+    pub(super) fn next_hops(
+        v4: Option<Ipv4Addr>,
+        v6: Option<Ipv6Addr>,
+        link_local: Option<Ipv6Addr>,
+        extended: bool,
+    ) -> [Option<NextHop>; 2] {
+        let v6 = v6.map(|global| NextHop::V6 { global, link_local });
+        [v4.map(NextHop::V4).or(v6.filter(|_| extended)), v6]
     }
 }
 
@@ -98,17 +118,9 @@ impl Decision {
     }
 }
 
-/// No next hop to send `afi` routes with. IPv4 routes can also use the IPv6
-/// next hop once extended next hop (RFC 8950) is agreed.
+/// No next hop to send `afi` routes with.
 fn next_hop_missing(state: &PeerState, afi: Afi) -> bool {
-    let v6_missing = state.up.next_hop_ipv6.is_none();
-    match afi {
-        Afi::IPV4 => {
-            state.up.next_hop_ipv4.is_none()
-                && (v6_missing || !state.up.info.negotiated.extended_next_hop)
-        }
-        _ => v6_missing,
-    }
+    SessionView::of(state).next_hops[family_index(afi)].is_none()
 }
 
 fn warn_missing_next_hops(state: &mut PeerState) {
@@ -295,9 +307,9 @@ impl Rib {
         if !session.families[i] {
             return Decision::no("family not negotiated");
         }
-        if !session.next_hops[i] {
+        let Some(next_hop) = &session.next_hops[i] else {
             return Decision::no("no next hop for this family");
-        }
+        };
         let local_asn = self.config.local_asn;
         if settings.default_route && default_routes().contains(&prefix) {
             if !neighbors.provider_up() {
@@ -366,10 +378,17 @@ impl Rib {
         }
         out.extend(policy::egress(settings.role, local_asn, &out));
         out.sort_by_key(PathAttr::type_code);
-        if !pack::fits(&session.negotiated, &out) {
+        let too_long = if !pack::fits(&session.negotiated, &out, next_hop, &prefix) {
+            Some("attributes too long for a message to this neighbor")
+        } else if !storable(&out) {
+            Some(TOO_LONG)
+        } else {
+            None
+        };
+        if let Some(reason) = too_long {
             return Decision {
                 rule,
-                ..Decision::no("attributes too long for a message to this neighbor")
+                ..Decision::no(reason)
             };
         }
         let reason = if filter.is_some() {

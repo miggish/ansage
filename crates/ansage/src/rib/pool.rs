@@ -22,6 +22,12 @@ use crate::{fib::Gateway, history::Attrs};
 /// Why a route whose attributes [`AttrPool::intern`] refuses is not used.
 pub const TOO_LONG: &str = "attributes too long";
 
+/// Whether [`AttrPool::intern`] takes `attrs`.
+pub fn storable(attrs: &[PathAttr]) -> bool {
+    let bound: usize = attrs.iter().map(PathAttr::size_bound).sum();
+    bound <= usize::from(u16::MAX) || encode_path_attrs(attrs, &mut BytesMut::new()).is_ok()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AttrId(u32);
 

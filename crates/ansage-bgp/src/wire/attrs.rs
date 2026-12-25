@@ -214,7 +214,7 @@ fn expected_flags(code: u8) -> Option<u8> {
 impl PathAttr {
     /// At least the encoded size, whatever the session negotiated. Includes
     /// the AS4_PATH and AS4_AGGREGATOR that 2-octet neighbors get.
-    pub(crate) fn size_bound(&self) -> usize {
+    pub fn size_bound(&self) -> usize {
         const SMALL: usize = 32;
         SMALL
             + match self {
