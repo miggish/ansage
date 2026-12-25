@@ -10,8 +10,8 @@ Start with [README.md](README.md) for user-facing behavior.
   `src/peer`, `src/rib` and `src/fib` before changing propagation.
 - `crates/ansage-netlink` handles Linux rtnetlink. Explain the safety
   requirements of unsafe calls next to the code.
-- `crates/ansage-rtr` is the client side of the RPKI to Router protocol.
-  Like `ansage-bgp` it does no I/O.
+- `crates/ansage-rtr` is the client side of the RPKI to Router protocol
+  and validates route origins. Like `ansage-bgp` it does no I/O.
 - `docs/` feeds the Bun website. The configuration reference comes from
   Rust doc comments in `crates/ansage/src/config.rs`.
 

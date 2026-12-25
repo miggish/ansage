@@ -10,6 +10,8 @@ validated ROA payloads (VRPs) from a cache such as Routinator or StayRTR.
   incremental updates, polling and error reports. Bytes and the current time
   go in, actions come out. Sockets, reconnects and the choice between several
   caches stay with the caller.
+- `table` holds the VRPs and tells whether a route is valid, invalid or not
+  found (RFC 6811). `examples/vrps.rs` measures it with a real data set.
 
 Router keys (BGPsec) are read and ignored. The code is fuzzed. Prefixes use
 the types of `ansage-bgp`.

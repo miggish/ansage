@@ -1,9 +1,14 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
+use ansage_bgp::wire::{Prefix, Prefix4, Prefix6};
 use bytes::{Bytes, BytesMut};
 
 use crate::{
     session::{Action, Change, CloseReason, ResumePoint, Session, State, Update},
+    table::{Validity, VrpTable},
     wire::{
         DecodeError, ErrorCode, ErrorReport, Frame, MAX_PDU_LEN, Pdu, Timing, Version, Vrp,
         split_pdu,
@@ -781,4 +786,207 @@ fn too_many_records_close_the_session() {
     assert_eq!(lab.receive(V1, &[response(7), record.clone(), key]), []);
     let actions = lab.receive(V1, &[record]);
     assert_failed(&lab, &actions, ErrorCode::INTERNAL_ERROR);
+}
+
+// --- table ---
+
+fn table(vrps: &[Vrp]) -> VrpTable {
+    let full = Update::Full(vrps.to_vec());
+    VrpTable::default().apply(full).unwrap().0
+}
+
+fn change(announce: bool, vrp: Vrp) -> Change {
+    Change { announce, vrp }
+}
+
+#[test]
+fn origin_validation_follows_rfc_6811() {
+    use Validity::{Invalid, NotFound, Valid};
+    let table = table(&[
+        vrp("10.0.0.0/8", 16, 1),
+        vrp("10.1.0.0/16", 24, 2),
+        vrp("10.1.0.0/16", 16, 3),
+        vrp("10.2.0.0/16", 32, 0),
+        vrp("2001:db8::/32", 48, 1),
+    ]);
+    for (prefix, origin, expected) in [
+        ("10.0.0.0/8", Some(1), Valid),
+        ("10.0.0.0/8", Some(2), Invalid),
+        ("10.0.0.0/7", Some(1), NotFound),
+        ("11.0.0.0/8", Some(1), NotFound),
+        // Any covering VRP can make a route valid, not only the closest.
+        ("10.1.0.0/16", Some(1), Valid),
+        ("10.1.0.0/16", Some(2), Valid),
+        ("10.1.0.0/16", Some(3), Valid),
+        ("10.1.255.0/24", Some(2), Valid),
+        ("10.1.255.0/24", Some(3), Invalid),
+        ("10.1.255.0/25", Some(2), Invalid),
+        // Between VRPs that do not cover it.
+        ("10.200.0.0/16", Some(1), Valid),
+        ("10.200.0.0/17", Some(1), Invalid),
+        // AS 0 forbids, and is no origin.
+        ("10.2.3.0/24", Some(0), Invalid),
+        // No single origin AS.
+        ("10.0.0.0/8", None, Invalid),
+        ("11.0.0.0/8", None, NotFound),
+        ("2001:db8:1::/48", Some(1), Valid),
+        ("2001:db8:1::/49", Some(1), Invalid),
+        ("2001:db9::/32", Some(1), NotFound),
+        ("::/0", Some(1), NotFound),
+    ] {
+        let prefix = prefix.parse().unwrap();
+        assert_eq!(
+            table.validate(&prefix, origin),
+            expected,
+            "{prefix} {origin:?}"
+        );
+    }
+    assert_eq!(
+        table.covering(&"10.1.2.0/24".parse().unwrap()),
+        [
+            vrp("10.1.0.0/16", 24, 2),
+            vrp("10.1.0.0/16", 16, 3),
+            vrp("10.0.0.0/8", 16, 1),
+        ]
+    );
+    assert_eq!(table.len(), [4, 1]);
+}
+
+#[test]
+fn updates_apply_completely_or_not_at_all() {
+    let [a, b, c] = [1, 2, 3].map(|asn| vrp("192.0.2.0/24", 24, asn));
+    let v6 = vrp("2001:db8::/32", 48, 1);
+    let old = table(&[b, v6]);
+    let apply = |changes: &[Change]| old.apply(Update::Changes(changes.to_vec()));
+
+    for (changes, misfit) in [
+        (vec![change(true, a), change(true, b)], change(true, b)),
+        (vec![change(false, a)], change(false, a)),
+        (vec![change(false, c), change(true, a)], change(false, c)),
+        (vec![change(true, c), change(true, c)], change(true, c)),
+        (vec![change(false, b), change(false, b)], change(false, b)),
+    ] {
+        assert_eq!(apply(&changes).unwrap_err(), misfit, "{changes:?}");
+    }
+    let twice = Update::Full(vec![a, b, a]);
+    assert_eq!(old.apply(twice).unwrap_err(), change(true, a));
+
+    let (new, affected) = apply(&[change(true, c), change(false, v6), change(true, a)]).unwrap();
+    assert_eq!(new.iter().collect::<Vec<_>>(), [a, b, c]);
+    assert_eq!(affected.len(), 3);
+    // Changes that cancel out affect nothing.
+    let none = [
+        change(false, b),
+        change(true, b),
+        change(true, a),
+        change(false, a),
+    ];
+    let (new, affected) = apply(&none).unwrap();
+    assert_eq!(new.iter().collect::<Vec<_>>(), [b, v6]);
+    assert!(affected.is_empty());
+}
+
+#[test]
+fn affected_routes_are_those_below_a_changed_vrp() {
+    let [a, b] = ["10.0.0.0/8", "2001:db8::/32"].map(|p| vrp(p, 32, 1));
+    let kept = vrp("192.0.2.0/24", 24, 1);
+    let (_, affected) = table(&[a, kept])
+        .apply(Update::Full(vec![kept, b]))
+        .unwrap();
+    for (prefix, expected) in [
+        ("10.0.0.0/8", true),
+        // Beyond the maximum length a VRP still makes routes invalid.
+        ("10.1.2.3/32", true),
+        ("10.0.0.0/7", false),
+        ("192.0.2.0/24", false),
+        ("2001:db8:1::/48", true),
+        ("2001:db9::/32", false),
+    ] {
+        assert_eq!(
+            affected.contains(&prefix.parse().unwrap()),
+            expected,
+            "{prefix}"
+        );
+    }
+}
+
+/// Compares random tables and updates with a plain list. Few bits, so that
+/// prefixes nest and repeat.
+#[test]
+fn random_updates_match_a_list() {
+    let mut seed = 1u64;
+    let mut random = |n: u32| {
+        // xorshift
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        u32::try_from(seed % u64::from(n)).unwrap()
+    };
+    let mut random_vrp = || {
+        let len = random(6);
+        let bits = random(32);
+        let prefix: Prefix = if random(2) == 0 {
+            let addr = (bits << 27).into();
+            Prefix4::new(addr, len.try_into().unwrap()).unwrap().into()
+        } else {
+            let addr = (u128::from(bits) << 123).into();
+            Prefix6::new(addr, len.try_into().unwrap()).unwrap().into()
+        };
+        Vrp {
+            prefix,
+            max_len: u8::try_from(len + random(3)).unwrap(),
+            asn: random(3),
+        }
+    };
+    let covers = |v: &Vrp, p: &Prefix| match (v.prefix, *p) {
+        (Prefix::V4(v), Prefix::V4(p)) => {
+            v.prefix_len() <= p.prefix_len() && Prefix4::new(p.addr(), v.prefix_len()) == Ok(v)
+        }
+        (Prefix::V6(v), Prefix::V6(p)) => {
+            v.prefix_len() <= p.prefix_len() && Prefix6::new(p.addr(), v.prefix_len()) == Ok(v)
+        }
+        _ => false,
+    };
+    let validate = |list: &BTreeSet<Vrp>, p: &Prefix, origin: u32| {
+        let mut covering = list.iter().filter(|v| covers(v, p)).peekable();
+        if covering.peek().is_none() {
+            Validity::NotFound
+        } else if covering.any(|v| v.asn == origin && origin != 0 && p.prefix_len() <= v.max_len) {
+            Validity::Valid
+        } else {
+            Validity::Invalid
+        }
+    };
+
+    let mut list = BTreeSet::new();
+    let mut table = VrpTable::default();
+    for round in 0..2000 {
+        let before = list.clone();
+        let update = if round % 10 == 9 {
+            list = (0..20).map(|_| random_vrp()).collect();
+            Update::Full(list.iter().rev().copied().collect())
+        } else {
+            let changes = (0..5).map(|_| {
+                let vrp = random_vrp();
+                let announce = list.insert(vrp);
+                if !announce {
+                    list.remove(&vrp);
+                }
+                change(announce, vrp)
+            });
+            Update::Changes(changes.collect())
+        };
+        let (new, affected) = table.apply(update).unwrap();
+        table = new;
+        assert!(table.iter().eq(list.iter().copied()), "round {round}");
+        for _ in 0..20 {
+            let route = random_vrp();
+            let (p, origin) = (&route.prefix, route.asn);
+            let expected = validate(&list, p, origin);
+            assert_eq!(table.validate(p, Some(origin)), expected, "{route:?}");
+            let changed = before.symmetric_difference(&list).any(|v| covers(v, p));
+            assert_eq!(affected.contains(p), changed, "{route:?}");
+            assert!(changed || validate(&before, p, origin) == expected);
+        }
+    }
 }
