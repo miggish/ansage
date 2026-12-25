@@ -61,3 +61,4 @@ The look comes from the miggi design system (`@miggish/design` on npm): its toke
 `fg`, `line`, `ok`, …) and `ds-*` classes. A new version of it: `bun update @miggish/design`.
 
 The build writes `/sitemap.xml` and `/robots.txt` using `siteUrl` in `src/lib/site.ts`.
+The robots meta tag is in `src/app/layout.tsx` (all pages: `index, follow`); the 404 page sets `noindex`.
