@@ -69,7 +69,7 @@ impl Update {
 
     /// Drops routes and withdrawals of other families than `families`.
     pub(crate) fn keep_families(&mut self, families: &[(Afi, Safi)]) {
-        let had_mp = self.mp_reach.is_some() || self.mp_unreach.is_some();
+        let marker = self.is_end_of_rib();
         self.mp_reach
             .take_if(|m| !families.contains(&(m.afi, m.safi)));
         self.mp_unreach
@@ -78,8 +78,11 @@ impl Update {
             self.withdrawn.clear();
             self.nlri.clear();
         }
-        // Without its MP attribute it would look like one for IPv4.
-        if had_mp && self.mp_reach.is_none() && self.mp_unreach.is_none() {
+        // What is left must not look like an End-of-RIB that was not sent.
+        if self
+            .is_end_of_rib()
+            .is_some_and(|left| marker != Some(left) || !families.contains(&left))
+        {
             self.emptied = true;
         }
     }

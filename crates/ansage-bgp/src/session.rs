@@ -1548,10 +1548,25 @@ mod tests {
             assert_eq!(update(&own).is_end_of_rib(), Some(family));
         }
 
-        // The End-of-RIB of the other family does not become one for IPv4.
-        let mut update = Update::end_of_rib(v6.0, v6.1);
-        update.keep_families(&[v4]);
-        assert_eq!(update.is_end_of_rib(), None);
+        // What is left of other UPDATEs is no End-of-RIB.
+        let withdraw = Update {
+            withdrawn: vec!["192.0.2.0/24".parse().unwrap()],
+            ..Update::default()
+        };
+        let mixed = Update {
+            withdrawn: withdraw.withdrawn.clone(),
+            ..Update::end_of_rib(v6.0, v6.1)
+        };
+        for (update, families) in [
+            (Update::end_of_rib(v6.0, v6.1), v4),
+            (Update::end_of_rib(v4.0, v4.1), v6),
+            (withdraw, v6),
+            (mixed, v6),
+        ] {
+            let mut left = update.clone();
+            left.keep_families(&[families]);
+            assert_eq!(left.is_end_of_rib(), None, "{update:?}");
+        }
     }
 
     #[test]
