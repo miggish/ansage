@@ -1,10 +1,6 @@
 //! `ansage watch`: one line per event.
 
-use std::{
-    io::{self, Write},
-    path::Path,
-    process::ExitCode,
-};
+use std::{path::Path, process::ExitCode};
 
 use clap::ValueEnum;
 use serde_json::Value;
@@ -17,6 +13,7 @@ use crate::{
     config::DEFAULT_CONTROL_SOCKET,
     control::proto::{HistoryRequest, Request, WatchRequest},
     history::time,
+    output::{self, errln},
     peer::status::Timestamp,
 };
 
@@ -31,12 +28,12 @@ pub(super) fn run(socket: &Path, json: bool, request: WatchRequest) -> ExitCode 
             (false, false) => event(&value),
         };
         // A closed pipe (`ansage watch | head`) ends the command.
-        writeln!(io::stdout(), "{line}").is_ok()
+        output::stdout(format_args!("{line}\n"))
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("ansage: {err}");
+            errln!("ansage: {err}");
             ExitCode::FAILURE
         }
     }

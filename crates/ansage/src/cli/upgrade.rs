@@ -31,7 +31,10 @@ use super::{
     release::{self, Release},
     show,
 };
-use crate::control::proto::Request;
+use crate::{
+    control::proto::Request,
+    output::{errln, out, outln},
+};
 
 /// Poll interval while waiting for the new process.
 const POLL: Duration = Duration::from_millis(250);
@@ -51,7 +54,7 @@ pub fn run(socket: &Path, json: bool, options: &Options) -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {
-            eprintln!("ansage: {err}");
+            errln!("ansage: {err}");
             ExitCode::FAILURE
         }
     }
@@ -65,12 +68,12 @@ fn upgrade(socket: &Path, json: bool, options: &Options) -> Result<bool, String>
         dry_run: true,
     })?;
     if !json {
-        print!("{}", show::restart_plan(&plan));
+        out!("{}", show::restart_plan(&plan));
     }
     if let Some(binary) = &options.binary {
         let version = check_binary(binary, plan["config"].as_str())?;
         if !json {
-            println!("New binary: {version}, config OK");
+            outln!("New binary: {version}, config OK");
         }
     }
     let release = if options.github {
@@ -84,12 +87,12 @@ fn upgrade(socket: &Path, json: bool, options: &Options) -> Result<bool, String>
             if json {
                 print_json(&json!({"up_to_date": true, "version": running, "ok": true}));
             } else {
-                println!("Already up to date: ansage {running}");
+                outln!("Already up to date: ansage {running}");
             }
             return Ok(true);
         }
         if !json {
-            println!("Latest release: {version} (running {running}), checksum and config OK");
+            outln!("Latest release: {version} (running {running}), checksum and config OK");
         }
         Some(release)
     } else {
@@ -103,7 +106,7 @@ fn upgrade(socket: &Path, json: bool, options: &Options) -> Result<bool, String>
         if json {
             print_json(&plan);
         } else if !refused.is_empty() {
-            println!("Would be refused without --force: {}", refused.join("; "));
+            outln!("Would be refused without --force: {}", refused.join("; "));
         }
         return Ok(true);
     }
@@ -173,7 +176,7 @@ fn upgrade(socket: &Path, json: bool, options: &Options) -> Result<bool, String>
     if json {
         print_json(&report);
     } else if ok {
-        println!("Upgrade done");
+        outln!("Upgrade done");
     }
     Ok(ok)
 }
@@ -189,7 +192,7 @@ fn roll_back(
     timeout: Duration,
 ) -> Result<(), String> {
     if !json {
-        println!("Upgrade failed, putting the previous binary back");
+        outln!("Upgrade failed, putting the previous binary back");
     }
     release.restore()?;
     // If the new ansage never came up, its supervisor keeps starting the
@@ -238,9 +241,9 @@ impl Restarted {
 
     fn print(&self, timeout: Duration) {
         if self.after.is_none() {
-            println!("ansage did not come back within {} s", timeout.as_secs());
+            outln!("ansage did not come back within {} s", timeout.as_secs());
         } else if !self.missing.is_empty() {
-            println!(
+            outln!(
                 "Not back within {} s: {}",
                 timeout.as_secs(),
                 self.missing.join(", ")
@@ -260,7 +263,7 @@ fn wait(
 ) -> Restarted {
     let start = Instant::now();
     if !json {
-        println!(
+        outln!(
             "Restarting; waiting up to {} s for {} neighbors",
             timeout.as_secs(),
             waiting.len()
@@ -282,7 +285,7 @@ fn wait(
             result.after = Some(start.elapsed());
             result.started = summary["started"].clone();
             if !json {
-                println!("ansage is back after {}", secs(start.elapsed()));
+                outln!("ansage is back after {}", secs(start.elapsed()));
             }
         }
         let Ok(peers) = client::request(socket, Request::Peers { peer: None }) else {
@@ -297,7 +300,7 @@ fn wait(
             if done && waiting.iter().any(|w| w == address) && !result.back.contains_key(address) {
                 result.back.insert(address.to_owned(), start.elapsed());
                 if !json {
-                    println!("  {address:<40} back after {}", secs(start.elapsed()));
+                    outln!("  {address:<40} back after {}", secs(start.elapsed()));
                 }
             }
         }
@@ -345,7 +348,7 @@ fn secs(d: Duration) -> String {
 }
 
 fn print_json(v: &Value) {
-    println!(
+    outln!(
         "{}",
         serde_json::to_string_pretty(v).expect("a JSON value serializes")
     );

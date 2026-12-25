@@ -35,6 +35,7 @@ use crate::{
         proto::{HistoryRequest, Request},
     },
     history::{Kind, time},
+    output::{errln, out, outln},
     peer::status::Timestamp,
 };
 use text::{Checked, DownText, Interface, Issue, Release, Word};
@@ -914,7 +915,7 @@ pub fn run(
     let anonymizer = match anonymize.then(Anonymizer::new).transpose() {
         Ok(anonymizer) => anonymizer,
         Err(err) => {
-            eprintln!("ansage: {err}");
+            errln!("ansage: {err}");
             return ExitCode::FAILURE;
         }
     };
@@ -934,21 +935,18 @@ pub fn run(
     let mut text = serde_json::to_string_pretty(&report).expect("a report serializes");
     text.push('\n');
     if json {
-        if let Err(err) = std::io::stdout().write_all(text.as_bytes()) {
-            eprintln!("ansage: cannot write the report: {err}");
-            return ExitCode::FAILURE;
-        }
+        out!("{text}");
     } else {
         match write_new(Path::new(""), &file_name(now), &text) {
-            Ok(name) => println!("Report written to {name}"),
+            Ok(name) => outln!("Report written to {name}"),
             Err(err) => {
-                eprintln!("ansage: cannot write the report here: {err}");
+                errln!("ansage: cannot write the report here: {err}");
                 return ExitCode::FAILURE;
             }
         }
     }
     // With --json, stdout is the report.
-    eprintln!(
+    errln!(
         "Collected: {}/{SECTIONS} sections",
         SECTIONS - missing.len()
     );
@@ -961,17 +959,17 @@ pub fn run(
         }
     }
     for (err, names) in by_error {
-        eprintln!("Unavailable: {}\n  {}", names.join(", "), err.trim_end());
+        errln!("Unavailable: {}\n  {}", names.join(", "), err.trim_end());
     }
     if let Some(disk) = &report.sections.config_on_disk {
         if disk.is_daemons_file == Some(false) {
-            eprintln!("Note: the running ansage uses another config file than --config");
+            errln!("Note: the running ansage uses another config file than --config");
         }
         if let Some(problem) = &disk.problem {
-            eprintln!("Note: {problem}");
+            errln!("Note: {problem}");
         }
     }
-    eprintln!(
+    errln!(
         "\nPasswords, descriptions and other free text are left out. {}\n\
          Review the report before sharing it.",
         if anonymize {

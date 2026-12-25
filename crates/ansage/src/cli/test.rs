@@ -16,6 +16,7 @@ use super::{call, client, show};
 use crate::{
     config::{Action, Config},
     control::proto::{Request, TestRequest, TraceJson},
+    output::{errln, out, outln},
     rib::{LOCAL, Rib, RibConfig},
 };
 
@@ -205,7 +206,7 @@ pub fn live(socket: &Path, json: bool, args: &TestArgs) -> ExitCode {
     match args.request() {
         Ok(request) => call(socket, json, Request::Test(request), trace),
         Err(err) => {
-            eprintln!("ansage: {err}");
+            errln!("ansage: {err}");
             ExitCode::FAILURE
         }
     }
@@ -216,7 +217,7 @@ pub fn offline(path: &Path, json: bool, args: &TestArgs) -> ExitCode {
     let config = match Config::load(path) {
         Ok(config) => config,
         Err(err) => {
-            eprintln!("ansage: {err}");
+            errln!("ansage: {err}");
             return ExitCode::FAILURE;
         }
     };
@@ -238,16 +239,16 @@ pub fn offline(path: &Path, json: bool, args: &TestArgs) -> ExitCode {
     let reply = match args.request().and_then(&mut ask) {
         Ok(reply) => reply,
         Err(err) => {
-            eprintln!("ansage: {err}");
+            errln!("ansage: {err}");
             return ExitCode::FAILURE;
         }
     };
     if json {
         let mut out = serde_json::to_string_pretty(&reply).expect("a JSON value serializes");
         out.push('\n');
-        print!("{out}");
+        out!("{out}");
     } else {
-        print!("{}", trace(&reply));
+        out!("{}", trace(&reply));
     }
     ExitCode::SUCCESS
 }
@@ -264,7 +265,7 @@ fn run_file(
     {
         Ok(file) => file.tests,
         Err(err) => {
-            eprintln!("ansage: {}: {err}", file.display());
+            errln!("ansage: {}: {err}", file.display());
             return ExitCode::FAILURE;
         }
     };
@@ -286,22 +287,22 @@ fn run_file(
             results
                 .push(serde_json::json!({"name": name, "ok": failed.is_empty(), "failed": failed}));
         } else if failed.is_empty() {
-            println!("ok    {name}");
+            outln!("ok    {name}");
         } else {
-            println!("FAIL  {name}");
+            outln!("FAIL  {name}");
             for reason in failed {
-                println!("      {reason}");
+                outln!("      {reason}");
             }
         }
     }
     if json {
         let out = serde_json::json!({"passed": cases.len() - failures, "failed": failures, "tests": results});
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&out).expect("a JSON value serializes")
         );
     } else {
-        println!("{} passed, {failures} failed", cases.len() - failures);
+        outln!("{} passed, {failures} failed", cases.len() - failures);
     }
     if failures == 0 {
         ExitCode::SUCCESS

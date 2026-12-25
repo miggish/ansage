@@ -1,6 +1,9 @@
 //! The client side: `ansage <command>` sends one request to the running
 //! daemon over its control socket and prints the reply.
 
+// They panic when the output is closed; see `output`.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 mod client;
 mod release;
 pub mod report;
@@ -23,6 +26,7 @@ pub use client::ClientError;
 use crate::{
     control::proto::{HistoryRequest, PeerAction, Request, WatchRequest},
     history::Kind,
+    output::{errln, out, outln},
 };
 
 #[derive(Subcommand)]
@@ -441,7 +445,7 @@ pub fn run(socket: &Path, json: bool, command: Command) -> ExitCode {
 /// An older daemon makes the change but ignores the reason.
 fn warn_reason(reply: &serde_json::Value, given: bool) {
     if given && reply["reason"].is_null() {
-        eprintln!("ansage: the running ansage is older and did not record the reason");
+        errln!("ansage: the running ansage is older and did not record the reason");
     }
 }
 
@@ -460,16 +464,16 @@ fn call(
     let reply = match client::request(socket, request) {
         Ok(reply) => reply,
         Err(err) => {
-            eprintln!("ansage: {err}");
+            errln!("ansage: {err}");
             return ExitCode::FAILURE;
         }
     };
     if json {
         let mut out = serde_json::to_string_pretty(&reply).expect("a JSON value serializes");
         out.push('\n');
-        print!("{out}");
+        out!("{out}");
     } else {
-        print!("{}", text(&reply));
+        out!("{}", text(&reply));
     }
     if problems(&reply) {
         ExitCode::from(2)
@@ -516,14 +520,14 @@ fn drain(
     let reply = match client::request(socket, request) {
         Ok(reply) => reply,
         Err(err) => {
-            eprintln!("ansage: {err}");
+            errln!("ansage: {err}");
             return ExitCode::FAILURE;
         }
     };
     if json {
         let mut out = serde_json::to_string_pretty(&reply).expect("a JSON value serializes");
         out.push('\n');
-        print!("{out}");
+        out!("{out}");
     } else {
         warn_reason(&reply, given);
         let text = if single {
@@ -531,20 +535,20 @@ fn drain(
         } else {
             show::drain(&reply, true)
         };
-        print!("{text}");
+        out!("{text}");
     }
     let Some(wait) = wait else {
         return ExitCode::SUCCESS;
     };
     let (Some(since), Some(now)) = (drain_since(&reply, single), reply["now"].as_u64()) else {
-        eprintln!("ansage: the reply has no drain time");
+        errln!("ansage: the reply has no drain time");
         return ExitCode::FAILURE;
     };
     let age = Duration::from_millis(now.saturating_sub(since));
     let left = Duration::from_secs(wait).saturating_sub(age);
     if !left.is_zero() {
         if !json {
-            println!("Waiting {} s", left.as_secs_f64().ceil());
+            outln!("Waiting {} s", left.as_secs_f64().ceil());
         }
         std::thread::sleep(left);
     }
