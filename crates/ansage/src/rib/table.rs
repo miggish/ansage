@@ -271,8 +271,8 @@ impl<'a, F: Fn(SourceId) -> SourceInfo> Prefer for DecisionProcess<'a, F> {
         // Our own prefixes beat anything learned.
         keep_min(&mut alive, |i| routes[i].source != LOCAL);
         // §9.1.2.1: a route whose next hop cannot be reached is not usable.
-        // Ranked last rather than dropped: such a best route is never
-        // installed, and learned routes are never exported.
+        // Ranked last rather than dropped: such a best route is neither
+        // installed nor exported.
         if !self.unreachable.is_empty() {
             keep_min(&mut alive, |i| {
                 self.pool

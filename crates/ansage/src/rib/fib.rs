@@ -120,6 +120,9 @@ impl Rib {
             }
             if change.best_changed() {
                 self.mark_dirty(prefix, change);
+            } else {
+                // The same route can be announced again, or no longer.
+                self.recheck_exports(prefix, false);
             }
         }
     }
@@ -152,6 +155,16 @@ impl Rib {
             return None;
         }
         self.route_next_hop(prefix, best)
+    }
+
+    /// Whether the kernel cannot reach the next hop of the learned `route`
+    /// (only known with `[kernel]`).
+    pub(super) fn next_hop_unreachable(&self, route: Route) -> bool {
+        !self.unreachable.is_empty()
+            && self
+                .pool
+                .gateway(route.attrs, self.source_oif(route.source))
+                .is_some_and(|hop| self.unreachable.contains(&hop))
     }
 
     /// Where the kernel can forward to for `route`, if it reaches that.

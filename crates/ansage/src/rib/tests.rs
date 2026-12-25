@@ -2894,3 +2894,55 @@ fn stale_routes_go_with_the_neighbor_or_its_import() {
         assert!(rib.v6.prefixes_of(1).is_empty());
     }
 }
+
+#[test]
+fn routes_with_an_unreachable_next_hop_are_not_exported() {
+    let (mut rib, _rxs) = transit_rib();
+    let (tx, _fib) = std_mpsc::channel();
+    rib.attach_fib(tx);
+    let v6 = learned_v6(
+        NextHop::V6 {
+            global: "2001:db8::2".parse().unwrap(),
+            link_local: None,
+        },
+        "2001:db8:99::/48",
+    );
+    let update = |update| RibMsg::Update { peer: 1, update };
+    let v4 = learned(&[64501], &["8.8.8.0/24"]);
+    let got = step(&mut rib, vec![update(v4), update(v6)]);
+    let prefixes = ["8.8.8.0/24", "2001:db8:99::/48"];
+    for prefix in prefixes {
+        assert!(sent(&got[&2], prefix).is_some(), "{prefix}");
+    }
+
+    let hops = |reachable| {
+        let hops = ["127.0.0.2", "2001:db8::2"].map(a4);
+        RibMsg::NextHops(
+            hops.map(|hop| (Gateway::new(hop, None, None), reachable))
+                .to_vec(),
+        )
+    };
+    let got = step(&mut rib, vec![hops(false)]);
+    for prefix in prefixes {
+        assert!(withdrawn(&got[&2], prefix), "{prefix}");
+    }
+    // A new session does not get them either.
+    let (again, _rx) = up(2, 64510);
+    let got = step(
+        &mut rib,
+        vec![
+            RibMsg::Down {
+                peer: 2,
+                retain: None,
+            },
+            again,
+        ],
+    );
+    for prefix in prefixes {
+        assert!(sent(&got[&2], prefix).is_none(), "{prefix}");
+    }
+    let got = step(&mut rib, vec![hops(true)]);
+    for prefix in prefixes {
+        assert!(sent(&got[&2], prefix).is_some(), "{prefix}");
+    }
+}

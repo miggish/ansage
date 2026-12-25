@@ -68,7 +68,8 @@ discarded, instead of tearing the session down.
 Of all routes for one prefix, ansage picks one in this order:
 
 1. Own prefixes beat anything learned.
-2. A route whose next hop is unreachable (with `[kernel]`) is ranked last.
+2. A route whose next hop is unreachable (with `[kernel]`) is ranked last. If it is still
+   the best, it is neither installed nor announced to other neighbors.
 3. Highest LOCAL_PREF (default 100). An eBGP neighbor's LOCAL_PREF is dropped on receipt, so on
    an eBGP route it comes from an import filter. A route with GRACEFUL_SHUTDOWN counts as
    LOCAL_PREF 0, also on eBGP (RFC 8326).

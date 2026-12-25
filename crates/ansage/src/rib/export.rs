@@ -231,6 +231,12 @@ impl Rib {
                 self.log.record_route(prefix, None, data);
             }
         }
+        self.recheck_exports(prefix, involves_local);
+    }
+
+    /// Re-evaluates `prefix` for every peer that may get it or has it.
+    /// `involves_local`: our own route is or was the best one.
+    pub(super) fn recheck_exports(&mut self, prefix: Prefix, involves_local: bool) {
         for state in self.peers.values_mut() {
             let dirty = match &state.settings.export {
                 // Nothing goes out, nothing to withdraw.
@@ -320,6 +326,11 @@ impl Rib {
             Export::Own => None,
             Export::Filter(filter) => Some(filter),
         };
+        // RFC 4271 §9.1.2.1: a route we cannot forward to is not usable. It
+        // stays a candidate for when its next hop is back.
+        if !own && self.next_hop_unreachable(best) {
+            return Decision::no("next hop unreachable");
+        }
         let attrs = self.pool.attrs(best.attrs);
         let source = neighbors.policy_source(best.source);
         if let Err(reason) = policy::guard(source, settings.role, &attrs) {

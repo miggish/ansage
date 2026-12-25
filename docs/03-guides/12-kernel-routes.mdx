@@ -34,8 +34,9 @@ Each BGP next hop is one kernel nexthop object (ids from 3120562176 = 0xBA000000
   session's interface: used when the neighbor sends only a link-local next hop, and when its
   global one does not resolve.
 - ansage watches interfaces, addresses and routes: when a next hop becomes unreachable its
-  routes leave the kernel at once and the next best path takes over; what the kernel refuses
-  is tried again every 30 s.
+  routes leave the kernel at once and the next best path takes over. Without another path the
+  prefix is also withdrawn from the neighbors it was announced to, until the next hop is back.
+  What the kernel refuses is tried again every 30 s.
 - Our own prefixes (`announce`, also after a runtime withdraw) never go in.
 
 ## Inspecting
