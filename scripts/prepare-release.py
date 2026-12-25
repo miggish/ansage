@@ -70,7 +70,7 @@ def prepare(new):
     if source.count(header) != 1:
         sys.exit("Cannot locate the workspace version")
     updated = source.replace(header, f"[workspace.package]\n{replacement}")
-    # The independent fuzz workspace uses the two library crates.
+    # The independent fuzz workspace uses the library crates.
     contents = {path: path.read_text() for path in locks}
     for path in Path("crates").glob("*/Cargo.toml"):
         package = tomllib.loads(path.read_text())["package"]

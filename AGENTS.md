@@ -10,6 +10,8 @@ Start with [README.md](README.md) for user-facing behavior.
   `src/peer`, `src/rib` and `src/fib` before changing propagation.
 - `crates/ansage-netlink` handles Linux rtnetlink. Explain the safety
   requirements of unsafe calls next to the code.
+- `crates/ansage-rtr` is the client side of the RPKI to Router protocol.
+  Like `ansage-bgp` it does no I/O.
 - `docs/` feeds the Bun website. The configuration reference comes from
   Rust doc comments in `crates/ansage/src/config.rs`.
 
@@ -37,8 +39,8 @@ leave unrelated work intact. For routing changes, read the
 - For interoperability changes use Docker and `just e2e-up`, then
   `just e2e` with scenario IDs or `just e2e-full`. Finish with
   `just e2e-down`. See [the lab guide](docs/05-development/02-e2e.mdx).
-- For decoder changes run `just fuzz decode -max_total_time=60` or
-  `just fuzz netlink -max_total_time=60` with cargo-fuzz and nightly.
+- For decoder changes run `just fuzz TARGET -max_total_time=60` with
+  cargo-fuzz and nightly. Targets: `decode` (BGP), `netlink` and `rtr`.
 - For docs or website changes run `bun install --frozen-lockfile`,
   `bun run lint` and `bun run build` inside `website/`.
 - Report what ran and any checks still outstanding.

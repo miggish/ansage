@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [decode, netlink]
+        target: [decode, netlink, rtr]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install nightly --profile minimal

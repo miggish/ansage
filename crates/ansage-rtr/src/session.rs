@@ -1,0 +1,465 @@
+//! One connection to a cache (RFC 8210 §7 and §8), without I/O.
+//!
+//! The caller opens the TCP connection, calls [`Session::start`], feeds
+//! received bytes to [`Session::receive`] and executes the [`Action`]s that
+//! come out. Timers are deadlines kept here: the caller sleeps until
+//! [`Session::next_deadline`] and then calls [`Session::on_timeout`].
+//!
+//! A session ends with [`Action::Close`] and is not used again. The caller
+//! decides when and where to connect next, and how long the data stays in use.
+//! [`Session::resume_point`] lets the next session with the same cache ask
+//! for changes only.
+
+use std::time::{Duration, Instant};
+
+use bytes::{Bytes, BytesMut};
+
+use crate::wire::{
+    DecodeError, ErrorCode, ErrorReport, Frame, HEADER_LEN, Pdu, Timing, Version, Vrp, split_pdu,
+};
+
+/// How long the cache may stay silent while it owes us an answer. The RFC
+/// names no value; caches send even full data sets without long pauses.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Most records in one answer, so that a broken cache cannot fill the memory.
+/// Several times the number of all VRPs in 2026.
+const MAX_RECORDS: usize = 4_000_000;
+
+/// Where a later session with the same cache can continue. Serial numbers
+/// only mean something together with the session ID and version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResumePoint {
+    pub version: Version,
+    pub session_id: u16,
+    pub serial: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Change {
+    /// Add `vrp`, else remove it.
+    pub announce: bool,
+    pub vrp: Vrp,
+}
+
+/// The answer to a query, complete and not checked against the current data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    /// Replaces all data. May contain duplicates, which are an error.
+    Full(Vec<Vrp>),
+    /// To be applied in this order: a record can be removed and added again.
+    Changes(Vec<Change>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Send {
+        version: Version,
+        pdu: Pdu,
+    },
+    /// Apply all of `update` or nothing. If a change does not fit the current
+    /// data, drop the remaining actions and call [`Session::reject`].
+    Data {
+        update: Update,
+        serial: u32,
+        /// Within the limits of the RFC. The data expires `timing.expire`
+        /// after now, unless more [`Action::Data`] follows.
+        timing: Timing,
+    },
+    /// Close the connection after sending what came before.
+    Close(CloseReason),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseReason {
+    /// The cache does not speak version 1: connect again at once with
+    /// version 0.
+    Downgrade,
+    /// The cache works but has no data yet.
+    NoData,
+    /// The cache runs another session than the one our data came from. RFC
+    /// 8210 §5.1: the data of this cache must be dropped.
+    SessionChanged,
+    /// The cache reported this error.
+    Received(ErrorReport),
+    /// The cache violated the protocol; we reported this code, unless its
+    /// PDU was an Error Report.
+    Protocol { code: ErrorCode, detail: String },
+    /// No answer to a query in time.
+    Timeout,
+    /// The cache closed the connection.
+    ConnectionClosed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Before [`Session::start`].
+    Idle,
+    /// A query is out, no answer yet.
+    Querying,
+    /// Between Cache Response and End of Data.
+    Receiving,
+    /// Up to date, waiting for a notification or the next poll.
+    Synced,
+    Closed,
+}
+
+pub struct Session {
+    state: State,
+    version: Version,
+    /// The cache has answered, so `version` is settled.
+    negotiated: bool,
+    /// The last complete update; cleared when it can no longer be trusted.
+    resume: Option<ResumePoint>,
+    /// The current query asks for changes only.
+    incremental: bool,
+    /// Of the answer that is being received.
+    session_id: u16,
+    records: Vec<Change>,
+    /// Counts router keys too, which are not kept.
+    received: usize,
+    max_records: usize,
+    /// Serial of a notification that arrived during a query.
+    notified: Option<u32>,
+    /// End of the wait for an answer, or the next poll.
+    deadline: Option<Instant>,
+}
+
+impl Session {
+    /// A session that asks for all data. Start with version 1, and with
+    /// version 0 after [`CloseReason::Downgrade`].
+    pub fn new(version: Version) -> Self {
+        Self {
+            state: State::Idle,
+            version,
+            negotiated: false,
+            resume: None,
+            incremental: false,
+            session_id: 0,
+            records: Vec::new(),
+            received: 0,
+            max_records: MAX_RECORDS,
+            notified: None,
+            deadline: None,
+        }
+    }
+
+    /// A session that asks for the changes since `point`. Only for the cache
+    /// `point` came from, and only while its data is still in use.
+    pub fn resume(point: ResumePoint) -> Self {
+        Self {
+            resume: Some(point),
+            ..Self::new(point.version)
+        }
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    /// Settled with the first answer from the cache.
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    /// Where the next session with this cache can continue; `None` if it has
+    /// to ask for all data.
+    pub fn resume_point(&self) -> Option<ResumePoint> {
+        self.resume
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    /// The connection is open.
+    pub fn start(&mut self, now: Instant, out: &mut Vec<Action>) {
+        if self.state == State::Idle {
+            self.query(now, out);
+        }
+    }
+
+    /// Reads all complete PDUs from the front of `buf`.
+    pub fn receive(&mut self, buf: &mut BytesMut, now: Instant, out: &mut Vec<Action>) {
+        while !matches!(self.state, State::Idle | State::Closed) {
+            match split_pdu(buf) {
+                Ok(None) => return,
+                Ok(Some(frame)) => self.frame(&frame, now, out),
+                Err(error) => {
+                    // The length is wrong, so only the header is certain.
+                    let header = Bytes::copy_from_slice(&buf[..HEADER_LEN]);
+                    let frame = Frame {
+                        version: header[0],
+                        kind: header[1],
+                        bytes: header,
+                    };
+                    self.malformed(&frame, &error, out);
+                }
+            }
+        }
+    }
+
+    pub fn on_timeout(&mut self, now: Instant, out: &mut Vec<Action>) {
+        if self.deadline.is_none_or(|at| now < at) {
+            return;
+        }
+        match self.state {
+            State::Synced => self.query(now, out),
+            State::Querying | State::Receiving => self.close(CloseReason::Timeout, out),
+            State::Idle | State::Closed => {}
+        }
+    }
+
+    /// The cache closed the connection, or it broke.
+    pub fn connection_closed(&mut self, out: &mut Vec<Action>) {
+        match self.state {
+            State::Closed => {}
+            // RFC 8210 §7: a version 0 cache may just hang up.
+            State::Querying if self.may_downgrade() => self.downgrade(out),
+            _ => self.close(CloseReason::ConnectionClosed, out),
+        }
+    }
+
+    /// `change` does not fit the current data: a record that is already there
+    /// or, for a withdrawal, one that is not.
+    pub fn reject(&mut self, change: Change, out: &mut Vec<Action>) {
+        let (code, detail) = if change.announce {
+            (ErrorCode::DUPLICATE_ANNOUNCEMENT, "duplicate announcement")
+        } else {
+            (
+                ErrorCode::UNKNOWN_WITHDRAWAL,
+                "withdrawal of unknown record",
+            )
+        };
+        let pdu = Pdu::Prefix {
+            announce: change.announce,
+            vrp: change.vrp,
+        };
+        self.fail(code, pdu.to_bytes(self.version), detail, out);
+    }
+
+    fn query(&mut self, now: Instant, out: &mut Vec<Action>) {
+        self.incremental = self.resume.is_some();
+        let pdu = match self.resume {
+            Some(point) => Pdu::SerialQuery {
+                session_id: point.session_id,
+                serial: point.serial,
+            },
+            None => Pdu::ResetQuery,
+        };
+        self.notified = None;
+        self.state = State::Querying;
+        self.deadline = Some(now + RESPONSE_TIMEOUT);
+        self.send(pdu, out);
+    }
+
+    fn frame(&mut self, frame: &Frame, now: Instant, out: &mut Vec<Action>) {
+        // RFC 8210 §7: ignored before the version is settled, whatever
+        // version it has.
+        if !self.negotiated && frame.is_notify() {
+            return;
+        }
+        let (version, pdu) = match frame.decode() {
+            Ok(decoded) => decoded,
+            Err(error) => return self.malformed(frame, &error, out),
+        };
+        if let Pdu::ErrorReport(report) = pdu {
+            return self.error_report(version, report, out);
+        }
+        if version != self.version {
+            if self.negotiated || version > self.version {
+                let code = ErrorCode::UNEXPECTED_VERSION;
+                return self.fail(code, frame.bytes.clone(), "unexpected version", out);
+            }
+            // The cache answered with version 0. Its serial numbers have
+            // nothing to do with those of version 1, so changes are useless.
+            if self.incremental && pdu != Pdu::CacheReset {
+                return self.downgrade(out);
+            }
+            self.version = version;
+        }
+        self.negotiated = true;
+        if self.state != State::Synced {
+            self.deadline = Some(now + RESPONSE_TIMEOUT);
+        }
+        self.pdu(pdu, frame, now, out);
+    }
+
+    fn pdu(&mut self, pdu: Pdu, frame: &Frame, now: Instant, out: &mut Vec<Action>) {
+        match (self.state, pdu) {
+            (_, Pdu::SerialNotify { session_id, serial }) => {
+                let Some(point) = self.resume else {
+                    // The first data set is still on its way.
+                    self.notified = Some(serial);
+                    return;
+                };
+                if session_id != point.session_id {
+                    self.session_changed(frame, out);
+                } else if self.state != State::Synced {
+                    self.notified = Some(serial);
+                } else if serial != point.serial {
+                    self.query(now, out);
+                }
+            }
+            (State::Querying, Pdu::CacheResponse { session_id }) => {
+                if self.incremental && self.resume.is_some_and(|p| p.session_id != session_id) {
+                    return self.session_changed(frame, out);
+                }
+                self.session_id = session_id;
+                self.records = Vec::new();
+                self.received = 0;
+                self.state = State::Receiving;
+            }
+            (State::Querying, Pdu::CacheReset) if self.incremental => {
+                self.resume = None;
+                self.query(now, out);
+            }
+            (State::Receiving, Pdu::Prefix { announce, vrp }) => {
+                if !announce && !self.incremental {
+                    let code = ErrorCode::CORRUPT_DATA;
+                    let detail = "withdrawal in a full data set";
+                    return self.fail(code, frame.bytes.clone(), detail, out);
+                }
+                if self.count_record(out) {
+                    self.records.push(Change { announce, vrp });
+                }
+            }
+            (State::Receiving, Pdu::RouterKey { .. }) => {
+                self.count_record(out);
+            }
+            (
+                State::Receiving,
+                Pdu::EndOfData {
+                    session_id,
+                    serial,
+                    timing,
+                },
+            ) => {
+                if session_id != self.session_id {
+                    return self.session_changed(frame, out);
+                }
+                self.end_of_data(serial, timing.bounded(), now, out);
+            }
+            _ => {
+                let code = ErrorCode::CORRUPT_DATA;
+                self.fail(code, frame.bytes.clone(), "unexpected PDU", out);
+            }
+        }
+    }
+
+    /// Whether there is room for one more record; closes the session if not.
+    fn count_record(&mut self, out: &mut Vec<Action>) -> bool {
+        self.received += 1;
+        if self.received > self.max_records {
+            let code = ErrorCode::INTERNAL_ERROR;
+            self.fail(code, Bytes::new(), "too many records", out);
+            return false;
+        }
+        true
+    }
+
+    fn end_of_data(&mut self, serial: u32, timing: Timing, now: Instant, out: &mut Vec<Action>) {
+        let records = std::mem::take(&mut self.records);
+        let update = if self.incremental {
+            Update::Changes(records)
+        } else {
+            Update::Full(records.into_iter().map(|c| c.vrp).collect())
+        };
+        self.resume = Some(ResumePoint {
+            version: self.version,
+            session_id: self.session_id,
+            serial,
+        });
+        self.state = State::Synced;
+        self.deadline = Some(now + timing.refresh());
+        out.push(Action::Data {
+            update,
+            serial,
+            timing,
+        });
+        if self.notified.take().is_some_and(|new| new != serial) {
+            self.query(now, out);
+        }
+    }
+
+    fn error_report(&mut self, version: Version, report: ErrorReport, out: &mut Vec<Action>) {
+        if report.code == ErrorCode::NO_DATA {
+            // The cache lost what our serial number refers to.
+            self.resume = None;
+            return self.close(CloseReason::NoData, out);
+        }
+        let refused = version < self.version || report.code == ErrorCode::UNSUPPORTED_VERSION;
+        if refused && self.may_downgrade() {
+            return self.downgrade(out);
+        }
+        self.resume = None;
+        self.close(CloseReason::Received(report), out);
+    }
+
+    fn may_downgrade(&self) -> bool {
+        !self.negotiated && self.version > Version::V0
+    }
+
+    fn downgrade(&mut self, out: &mut Vec<Action>) {
+        self.resume = None;
+        self.close(CloseReason::Downgrade, out);
+    }
+
+    fn session_changed(&mut self, frame: &Frame, out: &mut Vec<Action>) {
+        self.report(
+            ErrorCode::CORRUPT_DATA,
+            frame.bytes.clone(),
+            "session ID changed",
+            out,
+        );
+        self.resume = None;
+        self.close(CloseReason::SessionChanged, out);
+    }
+
+    fn malformed(&mut self, frame: &Frame, error: &DecodeError, out: &mut Vec<Action>) {
+        // RFC 8210 §5.11: never answer an Error Report with another one.
+        if !frame.is_error_report() {
+            self.report(error.code(), frame.bytes.clone(), "malformed PDU", out);
+        }
+        self.resume = None;
+        let reason = CloseReason::Protocol {
+            code: error.code(),
+            detail: error.to_string(),
+        };
+        self.close(reason, out);
+    }
+
+    /// Reports `code` for `pdu` and closes the session. The data in use may
+    /// not match what the cache believes we have, so do not resume.
+    fn fail(&mut self, code: ErrorCode, pdu: Bytes, detail: &'static str, out: &mut Vec<Action>) {
+        if self.state == State::Closed {
+            return;
+        }
+        self.report(code, pdu, detail, out);
+        self.resume = None;
+        let detail = detail.to_owned();
+        self.close(CloseReason::Protocol { code, detail }, out);
+    }
+
+    fn report(&self, code: ErrorCode, pdu: Bytes, text: &'static str, out: &mut Vec<Action>) {
+        self.send(Pdu::ErrorReport(ErrorReport::new(code, pdu, text)), out);
+    }
+
+    fn send(&self, pdu: Pdu, out: &mut Vec<Action>) {
+        out.push(Action::Send {
+            version: self.version,
+            pdu,
+        });
+    }
+
+    fn close(&mut self, reason: CloseReason, out: &mut Vec<Action>) {
+        self.state = State::Closed;
+        self.deadline = None;
+        self.records = Vec::new();
+        out.push(Action::Close(reason));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn limit_records(&mut self, max: usize) {
+        self.max_records = max;
+    }
+}

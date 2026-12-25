@@ -16,6 +16,7 @@ version = "0.0.0"
 dependencies = [
  "ansage-bgp",
  "ansage-netlink",
+ "ansage-rtr",
  "bytes",
  "libfuzzer-sys",
 ]
@@ -26,6 +27,15 @@ version = "0.9.2"
 dependencies = [
  "ansage-bgp",
  "libc",
+ "thiserror",
+]
+
+[[package]]
+name = "ansage-rtr"
+version = "0.9.1"
+dependencies = [
+ "ansage-bgp",
+ "bytes",
  "thiserror",
 ]
 

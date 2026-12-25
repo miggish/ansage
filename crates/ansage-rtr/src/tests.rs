@@ -1,0 +1,662 @@
+use std::time::{Duration, Instant};
+
+use bytes::{Bytes, BytesMut};
+
+use crate::{
+    session::{Action, Change, CloseReason, ResumePoint, Session, State, Update},
+    wire::{
+        DecodeError, ErrorCode, ErrorReport, Frame, MAX_PDU_LEN, Pdu, Timing, Version, Vrp,
+        split_pdu,
+    },
+};
+
+const V0: Version = Version::V0;
+const V1: Version = Version::V1;
+
+fn vrp(prefix: &str, max_len: u8, asn: u32) -> Vrp {
+    Vrp {
+        prefix: prefix.parse().unwrap(),
+        max_len,
+        asn,
+    }
+}
+
+fn announce(vrp: Vrp) -> Pdu {
+    Pdu::Prefix {
+        announce: true,
+        vrp,
+    }
+}
+
+fn withdraw(vrp: Vrp) -> Pdu {
+    Pdu::Prefix {
+        announce: false,
+        vrp,
+    }
+}
+
+fn response(session_id: u16) -> Pdu {
+    Pdu::CacheResponse { session_id }
+}
+
+fn end(session_id: u16, serial: u32) -> Pdu {
+    Pdu::EndOfData {
+        session_id,
+        serial,
+        timing: Timing::default(),
+    }
+}
+
+fn notify(session_id: u16, serial: u32) -> Pdu {
+    Pdu::SerialNotify { session_id, serial }
+}
+
+fn frame(bytes: &[u8]) -> Result<Option<Frame>, DecodeError> {
+    split_pdu(&mut BytesMut::from(bytes))
+}
+
+fn decode(bytes: &[u8]) -> Result<(Version, Pdu), DecodeError> {
+    frame(bytes)?.expect("a complete PDU").decode()
+}
+
+// --- wire ---
+
+#[test]
+fn prefix_pdus_have_the_layout_of_the_rfc() {
+    let v4 = announce(vrp("192.0.2.0/24", 28, 64500));
+    let bytes = [
+        1, 4, 0, 0, 0, 0, 0, 20, 1, 24, 28, 0, 192, 0, 2, 0, 0, 0, 0xfb, 0xf4,
+    ];
+    assert_eq!(v4.to_bytes(V1)[..], bytes);
+    assert_eq!(decode(&bytes), Ok((V1, v4)));
+
+    let v6 = withdraw(vrp("2001:db8::/32", 48, 64500));
+    let bytes = [
+        0, 6, 0, 0, 0, 0, 0, 32, 0, 32, 48, 0, 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0xfb, 0xf4,
+    ];
+    assert_eq!(v6.to_bytes(V0)[..], bytes);
+    assert_eq!(decode(&bytes), Ok((V0, v6)));
+}
+
+#[test]
+fn every_pdu_survives_a_round_trip() {
+    let pdus = [
+        notify(7, 1),
+        Pdu::SerialQuery {
+            session_id: 7,
+            serial: u32::MAX,
+        },
+        Pdu::ResetQuery,
+        response(7),
+        announce(vrp("0.0.0.0/0", 32, 0)),
+        withdraw(vrp("::/0", 128, u32::MAX)),
+        end(7, 1),
+        Pdu::CacheReset,
+        Pdu::RouterKey {
+            announce: true,
+            key_id: [9; 20],
+            asn: 64500,
+            key: Bytes::from_static(b"key"),
+        },
+        Pdu::ErrorReport(ErrorReport::new(
+            ErrorCode::NO_DATA,
+            Pdu::ResetQuery.to_bytes(V1),
+            "loading",
+        )),
+    ];
+    let mut buf = BytesMut::new();
+    for pdu in &pdus {
+        pdu.encode(V1, &mut buf);
+    }
+    for pdu in pdus {
+        let frame = split_pdu(&mut buf).unwrap().unwrap();
+        assert_eq!(frame.decode(), Ok((V1, pdu)));
+    }
+    assert_eq!(split_pdu(&mut buf), Ok(None));
+}
+
+#[test]
+fn end_of_data_has_timing_only_in_version_1() {
+    let timing = Timing {
+        refresh: 1,
+        retry: 2,
+        expire: 3,
+    };
+    let pdu = Pdu::EndOfData {
+        session_id: 7,
+        serial: 1,
+        timing,
+    };
+    assert_eq!(pdu.to_bytes(V1).len(), 24);
+    assert_eq!(decode(&pdu.to_bytes(V1)), Ok((V1, pdu.clone())));
+    assert_eq!(pdu.to_bytes(V0).len(), 12);
+    assert_eq!(decode(&pdu.to_bytes(V0)), Ok((V0, end(7, 1))));
+    // The size of the other version.
+    let mut bytes = pdu.to_bytes(V1).to_vec();
+    bytes[0] = 0;
+    assert_eq!(
+        frame(&bytes),
+        Err(DecodeError::BadLength { kind: 7, len: 24 })
+    );
+}
+
+#[test]
+fn wrong_lengths_are_rejected_with_the_header() {
+    let too_long = u32::try_from(MAX_PDU_LEN + 1).unwrap();
+    for (kind, len) in [
+        (0, 8),
+        (4, 32),
+        (6, 20),
+        (8, 7),
+        (9, 31),
+        (10, 15),
+        (10, too_long),
+        (99, 0),
+        (4, u32::MAX),
+    ] {
+        let mut bytes = vec![1, kind, 0, 0];
+        bytes.extend(len.to_be_bytes());
+        assert_eq!(frame(&bytes), Err(DecodeError::BadLength { kind, len }));
+    }
+    assert_eq!(frame(&[1, 4, 0, 0, 0, 0, 0]), Ok(None));
+    assert_eq!(frame(&[1, 4, 0, 0, 0, 0, 0, 20, 1]), Ok(None));
+}
+
+#[test]
+fn invalid_pdus_are_errors() {
+    for (len, max_len) in [(24, 23), (24, 33), (33, 33)] {
+        let mut bytes = announce(vrp("192.0.2.0/24", 24, 1)).to_bytes(V1).to_vec();
+        bytes[9] = len;
+        bytes[10] = max_len;
+        assert_eq!(
+            decode(&bytes),
+            Err(DecodeError::BadPrefixLength { len, max_len })
+        );
+    }
+    assert_eq!(
+        decode(&[2, 2, 0, 0, 0, 0, 0, 8]),
+        Err(DecodeError::UnsupportedVersion(2))
+    );
+    assert_eq!(
+        decode(&[1, 5, 0, 0, 0, 0, 0, 8]),
+        Err(DecodeError::UnsupportedType(5))
+    );
+    // Router keys came with version 1.
+    let mut key = vec![0, 9, 1, 0, 0, 0, 0, 32];
+    key.resize(32, 0);
+    assert_eq!(decode(&key), Err(DecodeError::UnsupportedType(9)));
+    // The encapsulated PDU is longer than the rest, or something is left.
+    for inner in [9, u32::MAX, 0] {
+        let mut bytes = vec![1, 10, 0, 0, 0, 0, 0, 17];
+        bytes.extend(inner.to_be_bytes());
+        bytes.extend([0, 0, 0, 0, 0]);
+        assert_eq!(decode(&bytes), Err(DecodeError::MalformedErrorReport));
+    }
+    // Frames that did not come from `split_pdu` must not panic either.
+    let short = Frame {
+        version: 1,
+        kind: 4,
+        bytes: Bytes::from_static(&[1, 4]),
+    };
+    assert_eq!(
+        short.decode(),
+        Err(DecodeError::BadLength { kind: 4, len: 2 })
+    );
+}
+
+#[test]
+fn timing_stays_within_the_limits() {
+    let timing = |refresh, retry, expire| Timing {
+        refresh,
+        retry,
+        expire,
+    };
+    assert_eq!(Timing::default().bounded(), Timing::default());
+    assert_eq!(timing(0, 0, 0).bounded(), timing(1, 1, 600));
+    assert_eq!(
+        timing(u32::MAX, u32::MAX, u32::MAX).bounded(),
+        timing(86_400, 7200, 172_800)
+    );
+    // Data must not expire before the next poll.
+    assert_eq!(timing(3600, 600, 600).bounded(), timing(300, 300, 600));
+}
+
+// --- session ---
+
+struct Lab {
+    session: Session,
+    now: Instant,
+}
+
+impl Lab {
+    /// A started session and its first query.
+    fn start(mut session: Session) -> (Self, Vec<Action>) {
+        let now = Instant::now();
+        let mut out = Vec::new();
+        session.start(now, &mut out);
+        (Self { session, now }, out)
+    }
+
+    /// Up to date with `vrps` from session 7, serial 1.
+    fn synced(vrps: &[Vrp]) -> Self {
+        let (mut lab, _) = Self::start(Session::new(V1));
+        let mut pdus = vec![response(7)];
+        pdus.extend(vrps.iter().copied().map(announce));
+        pdus.push(end(7, 1));
+        let actions = lab.receive(V1, &pdus);
+        assert!(matches!(actions[..], [Action::Data { .. }]), "{actions:?}");
+        assert_eq!(lab.session.state(), State::Synced);
+        lab
+    }
+
+    fn receive(&mut self, version: Version, pdus: &[Pdu]) -> Vec<Action> {
+        let mut buf = BytesMut::new();
+        for pdu in pdus {
+            pdu.encode(version, &mut buf);
+        }
+        self.receive_bytes(&buf)
+    }
+
+    fn receive_bytes(&mut self, bytes: &[u8]) -> Vec<Action> {
+        let mut out = Vec::new();
+        let mut buf = BytesMut::from(bytes);
+        self.session.receive(&mut buf, self.now, &mut out);
+        out
+    }
+
+    fn after(&mut self, secs: u64) -> Vec<Action> {
+        self.now += Duration::from_secs(secs);
+        let mut out = Vec::new();
+        self.session.on_timeout(self.now, &mut out);
+        out
+    }
+
+    fn hang_up(&mut self) -> Vec<Action> {
+        let mut out = Vec::new();
+        self.session.connection_closed(&mut out);
+        out
+    }
+}
+
+fn send(version: Version, pdu: Pdu) -> Action {
+    Action::Send { version, pdu }
+}
+
+fn serial_query(serial: u32) -> Action {
+    let session_id = 7;
+    send(V1, Pdu::SerialQuery { session_id, serial })
+}
+
+fn data(update: Update, serial: u32) -> Action {
+    Action::Data {
+        update,
+        serial,
+        timing: Timing::default(),
+    }
+}
+
+fn point(serial: u32) -> ResumePoint {
+    ResumePoint {
+        version: V1,
+        session_id: 7,
+        serial,
+    }
+}
+
+/// The session reported `code` and closed, and the next one starts over.
+fn assert_failed(lab: &Lab, actions: &[Action], code: ErrorCode) {
+    let [
+        Action::Send {
+            pdu: Pdu::ErrorReport(report),
+            ..
+        },
+        Action::Close(reason),
+    ] = actions
+    else {
+        panic!("not an error report and a close: {actions:?}");
+    };
+    assert_eq!(report.code, code);
+    assert!(
+        matches!(reason, CloseReason::Protocol { code: c, .. } if *c == code),
+        "{reason:?}"
+    );
+    assert_eq!(lab.session.state(), State::Closed);
+    assert_eq!(lab.session.resume_point(), None);
+    assert_eq!(lab.session.next_deadline(), None);
+}
+
+#[test]
+fn first_sync_delivers_both_families_at_once() {
+    let (mut lab, actions) = Lab::start(Session::new(V1));
+    assert_eq!(actions, [send(V1, Pdu::ResetQuery)]);
+    let v4 = vrp("192.0.2.0/24", 24, 64500);
+    let v6 = vrp("2001:db8::/32", 48, 64501);
+    // Nothing comes out before End of Data.
+    let key = Pdu::RouterKey {
+        announce: true,
+        key_id: [0; 20],
+        asn: 1,
+        key: Bytes::new(),
+    };
+    assert_eq!(
+        lab.receive(V1, &[response(7), announce(v4), key, announce(v6)]),
+        []
+    );
+    assert_eq!(lab.session.resume_point(), None);
+    assert_eq!(
+        lab.receive(V1, &[end(7, 5)]),
+        [data(Update::Full(vec![v4, v6]), 5)]
+    );
+    assert_eq!(lab.session.resume_point(), Some(point(5)));
+}
+
+#[test]
+fn input_split_at_any_byte_gives_the_same_result() {
+    let (mut lab, _) = Lab::start(Session::new(V1));
+    let v4 = vrp("192.0.2.0/24", 24, 64500);
+    let mut input = BytesMut::new();
+    for pdu in [response(7), announce(v4), end(7, 1)] {
+        pdu.encode(V1, &mut input);
+    }
+    let mut buf = BytesMut::new();
+    let mut out = Vec::new();
+    for byte in input {
+        buf.extend_from_slice(&[byte]);
+        lab.session.receive(&mut buf, lab.now, &mut out);
+    }
+    assert_eq!(out, [data(Update::Full(vec![v4]), 1)]);
+}
+
+#[test]
+fn polls_after_the_refresh_interval_and_keeps_the_order_of_changes() {
+    let v4 = vrp("192.0.2.0/24", 24, 64500);
+    let mut lab = Lab::synced(&[v4]);
+    assert_eq!(lab.after(3599), []);
+    assert_eq!(lab.after(1), [serial_query(1)]);
+    let actions = lab.receive(V1, &[response(7), withdraw(v4), announce(v4), end(7, 2)]);
+    let changes = [false, true].map(|announce| Change { announce, vrp: v4 });
+    assert_eq!(actions, [data(Update::Changes(changes.into()), 2)]);
+    assert_eq!(lab.session.resume_point(), Some(point(2)));
+}
+
+#[test]
+fn a_notification_with_a_new_serial_triggers_a_query() {
+    let mut lab = Lab::synced(&[]);
+    assert_eq!(lab.receive(V1, &[notify(7, 1)]), []);
+    // Any other serial counts, also after a wrap-around.
+    assert_eq!(lab.receive(V1, &[notify(7, 0)]), [serial_query(1)]);
+}
+
+#[test]
+fn a_notification_during_a_query_is_not_lost() {
+    let mut lab = Lab::synced(&[]);
+    lab.receive(V1, &[notify(7, 2)]);
+    let actions = lab.receive(V1, &[response(7), notify(7, 3), end(7, 2)]);
+    assert_eq!(actions, [data(Update::Changes(vec![]), 2), serial_query(2)]);
+    // The answer already contains what was announced.
+    let actions = lab.receive(V1, &[notify(7, 4), response(7), end(7, 4)]);
+    assert_eq!(actions, [data(Update::Changes(vec![]), 4)]);
+}
+
+#[test]
+fn a_cache_reset_asks_for_all_data() {
+    let mut lab = Lab::synced(&[]);
+    lab.after(3600);
+    assert_eq!(
+        lab.receive(V1, &[Pdu::CacheReset]),
+        [send(V1, Pdu::ResetQuery)]
+    );
+    // A new session is fine for a full data set.
+    assert_eq!(
+        lab.receive(V1, &[response(8), end(8, 1)]),
+        [data(Update::Full(vec![]), 1)]
+    );
+}
+
+#[test]
+fn a_resumed_session_asks_for_changes() {
+    let (mut lab, actions) = Lab::start(Session::resume(point(5)));
+    assert_eq!(actions, [serial_query(5)]);
+    assert_eq!(
+        lab.receive(V1, &[response(7), end(7, 6)]),
+        [data(Update::Changes(vec![]), 6)]
+    );
+}
+
+#[test]
+fn a_changed_session_id_is_reported() {
+    let changed = |lab: &Lab, actions: Vec<Action>| {
+        let [Action::Send { pdu, .. }, Action::Close(reason)] = &actions[..] else {
+            panic!("{actions:?}");
+        };
+        assert!(matches!(pdu, Pdu::ErrorReport(r) if r.code == ErrorCode::CORRUPT_DATA));
+        assert_eq!(*reason, CloseReason::SessionChanged);
+        assert_eq!(lab.session.resume_point(), None);
+    };
+    let mut lab = Lab::synced(&[]);
+    let actions = lab.receive(V1, &[notify(8, 1)]);
+    changed(&lab, actions);
+
+    let mut lab = Lab::synced(&[]);
+    lab.after(3600);
+    let actions = lab.receive(V1, &[response(8)]);
+    changed(&lab, actions);
+
+    let (mut lab, _) = Lab::start(Session::new(V1));
+    let actions = lab.receive(V1, &[response(7), end(8, 1)]);
+    changed(&lab, actions);
+}
+
+#[test]
+fn a_version_0_answer_to_a_reset_query_is_accepted() {
+    let (mut lab, _) = Lab::start(Session::new(V1));
+    let v4 = vrp("192.0.2.0/24", 24, 64500);
+    assert_eq!(
+        lab.receive(V0, &[response(7), announce(v4), end(7, 1)]),
+        [data(Update::Full(vec![v4]), 1)]
+    );
+    assert_eq!(lab.session.version(), V0);
+    let query = Pdu::SerialQuery {
+        session_id: 7,
+        serial: 1,
+    };
+    assert_eq!(lab.after(3600), [send(V0, query)]);
+}
+
+#[test]
+fn a_cache_that_refuses_version_1_gets_version_0() {
+    let downgrade = [Action::Close(CloseReason::Downgrade)];
+    let report = |code| Pdu::ErrorReport(ErrorReport::new(code, Bytes::new(), ""));
+
+    let (mut lab, _) = Lab::start(Session::new(V1));
+    assert_eq!(lab.hang_up(), downgrade);
+    let (mut lab, _) = Lab::start(Session::new(V1));
+    assert_eq!(
+        lab.receive(V0, &[report(ErrorCode::INVALID_REQUEST)]),
+        downgrade
+    );
+    let (mut lab, _) = Lab::start(Session::new(V1));
+    assert_eq!(
+        lab.receive(V1, &[report(ErrorCode::UNSUPPORTED_VERSION)]),
+        downgrade
+    );
+    // Changes since a version 1 serial mean nothing in version 0.
+    let (mut lab, _) = Lab::start(Session::resume(point(5)));
+    assert_eq!(lab.receive(V0, &[response(7)]), downgrade);
+    assert_eq!(lab.session.resume_point(), None);
+    let (mut lab, _) = Lab::start(Session::resume(point(5)));
+    assert_eq!(
+        lab.receive(V0, &[Pdu::CacheReset]),
+        [send(V0, Pdu::ResetQuery)]
+    );
+
+    // There is nothing below version 0.
+    let (mut lab, _) = Lab::start(Session::new(V0));
+    assert_eq!(
+        lab.hang_up(),
+        [Action::Close(CloseReason::ConnectionClosed)]
+    );
+}
+
+#[test]
+fn notifications_before_the_first_answer_are_ignored_in_any_version() {
+    let (mut lab, _) = Lab::start(Session::new(V1));
+    assert_eq!(lab.receive(V0, &[notify(1, 1)]), []);
+    assert_eq!(
+        lab.receive_bytes(&[9, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0]),
+        []
+    );
+    assert_eq!(
+        lab.receive(V1, &[response(7), end(7, 1)]),
+        [data(Update::Full(vec![]), 1)]
+    );
+}
+
+#[test]
+fn the_version_cannot_change_later() {
+    let mut lab = Lab::synced(&[]);
+    let actions = lab.receive(V0, &[notify(7, 2)]);
+    assert_failed(&lab, &actions, ErrorCode::UNEXPECTED_VERSION);
+
+    let (mut lab, _) = Lab::start(Session::new(V0));
+    let actions = lab.receive(V1, &[response(7)]);
+    assert_failed(&lab, &actions, ErrorCode::UNEXPECTED_VERSION);
+
+    let (mut lab, _) = Lab::start(Session::new(V1));
+    let actions = lab.receive_bytes(&[2, 3, 0, 0, 0, 0, 0, 8]);
+    assert_failed(&lab, &actions, ErrorCode::UNSUPPORTED_VERSION);
+}
+
+#[test]
+fn protocol_violations_close_the_session() {
+    let v4 = vrp("192.0.2.0/24", 24, 64500);
+    for pdus in [
+        vec![announce(v4)],
+        vec![end(7, 1)],
+        vec![Pdu::ResetQuery],
+        // The answer to a Reset Query cannot be a reset or a withdrawal.
+        vec![Pdu::CacheReset],
+        vec![response(7), withdraw(v4)],
+        vec![response(7), response(7)],
+    ] {
+        let (mut lab, _) = Lab::start(Session::new(V1));
+        let actions = lab.receive(V1, &pdus);
+        assert_failed(&lab, &actions, ErrorCode::CORRUPT_DATA);
+        // Input after the end changes nothing.
+        assert_eq!(lab.receive(V1, &pdus), []);
+        assert_eq!(lab.after(100_000), []);
+        assert_eq!(lab.hang_up(), []);
+    }
+    let mut lab = Lab::synced(&[]);
+    let actions = lab.receive_bytes(&[1, 4, 0, 0, 0, 0, 0, 99]);
+    assert_failed(&lab, &actions, ErrorCode::CORRUPT_DATA);
+    let mut lab = Lab::synced(&[]);
+    let actions = lab.receive_bytes(&[1, 5, 0, 0, 0, 0, 0, 8]);
+    assert_failed(&lab, &actions, ErrorCode::UNSUPPORTED_PDU_TYPE);
+}
+
+#[test]
+fn an_error_report_is_never_answered() {
+    let mut lab = Lab::synced(&[]);
+    let report = ErrorReport::new(ErrorCode::INTERNAL_ERROR, Bytes::new(), "oops");
+    assert_eq!(
+        lab.receive(V1, &[Pdu::ErrorReport(report.clone())]),
+        [Action::Close(CloseReason::Received(report))]
+    );
+    assert_eq!(lab.session.resume_point(), None);
+
+    for bytes in [
+        &[1, 10, 0, 0, 0, 0, 0, 9][..],
+        &[1, 10, 0, 0, 0, 0, 0, 16, 0, 0, 0, 9, 0, 0, 0, 0],
+        &[5, 10, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0],
+    ] {
+        let mut lab = Lab::synced(&[]);
+        let actions = lab.receive_bytes(bytes);
+        assert!(
+            matches!(actions[..], [Action::Close(CloseReason::Protocol { .. })]),
+            "{actions:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cache_without_data_is_not_an_error() {
+    let (mut lab, _) = Lab::start(Session::resume(point(5)));
+    let report = ErrorReport::new(ErrorCode::NO_DATA, Bytes::new(), "");
+    assert_eq!(
+        lab.receive(V1, &[Pdu::ErrorReport(report)]),
+        [Action::Close(CloseReason::NoData)]
+    );
+    assert_eq!(lab.session.resume_point(), None);
+}
+
+#[test]
+fn a_silent_cache_times_out_and_can_be_resumed() {
+    let mut lab = Lab::synced(&[]);
+    lab.after(3600);
+    assert_eq!(lab.after(59), []);
+    // Every PDU extends the wait.
+    lab.receive(V1, &[response(7)]);
+    assert_eq!(lab.after(59), []);
+    assert_eq!(lab.after(1), [Action::Close(CloseReason::Timeout)]);
+    // The incomplete answer is dropped, the last complete one still counts.
+    assert_eq!(lab.session.resume_point(), Some(point(1)));
+}
+
+#[test]
+fn a_lost_connection_can_be_resumed() {
+    let mut lab = Lab::synced(&[]);
+    assert_eq!(
+        lab.hang_up(),
+        [Action::Close(CloseReason::ConnectionClosed)]
+    );
+    assert_eq!(lab.session.resume_point(), Some(point(1)));
+}
+
+#[test]
+fn rejected_data_is_reported_with_its_record() {
+    for (announced, code) in [
+        (true, ErrorCode::DUPLICATE_ANNOUNCEMENT),
+        (false, ErrorCode::UNKNOWN_WITHDRAWAL),
+    ] {
+        let mut lab = Lab::synced(&[]);
+        let vrp = vrp("2001:db8::/32", 48, 64500);
+        let mut actions = Vec::new();
+        let change = Change {
+            announce: announced,
+            vrp,
+        };
+        lab.session.reject(change, &mut actions);
+        assert_failed(&lab, &actions, code);
+        let Action::Send {
+            pdu: Pdu::ErrorReport(report),
+            ..
+        } = &actions[0]
+        else {
+            unreachable!()
+        };
+        let pdu = Pdu::Prefix {
+            announce: announced,
+            vrp,
+        };
+        assert_eq!(decode(&report.pdu), Ok((V1, pdu)));
+    }
+}
+
+#[test]
+fn too_many_records_close_the_session() {
+    let mut session = Session::new(V1);
+    session.limit_records(2);
+    let (mut lab, _) = Lab::start(session);
+    let record = announce(vrp("192.0.2.0/24", 24, 64500));
+    let key = Pdu::RouterKey {
+        announce: true,
+        key_id: [0; 20],
+        asn: 1,
+        key: Bytes::new(),
+    };
+    assert_eq!(lab.receive(V1, &[response(7), record.clone(), key]), []);
+    let actions = lab.receive(V1, &[record]);
+    assert_failed(&lab, &actions, ErrorCode::INTERNAL_ERROR);
+}
