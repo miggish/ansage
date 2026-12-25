@@ -167,8 +167,8 @@ pub struct PeerUp {
     /// link-local next hops are reached through it.
     pub oif: Option<u32>,
     /// Unbounded, so that nothing in it gets lost. It stays short: an export
-    /// only follows a [`RibMsg::Ready`], a teardown comes once per session,
-    /// and a route refresh once per reload.
+    /// only follows a [`RibMsg::Ready`], and other messages come once per
+    /// session (too many prefixes) or per reload.
     pub tx: mpsc::UnboundedSender<PeerMsg>,
 }
 

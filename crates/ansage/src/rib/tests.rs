@@ -3032,3 +3032,30 @@ async fn a_busy_peer_still_gets_its_teardown() {
     }
     assert_eq!((refreshes, teardowns), (2, 1));
 }
+
+#[tokio::test]
+async fn a_teardown_does_not_reach_the_next_session() {
+    let (tx, rx) = mpsc::channel(16);
+    let (first, mut old) = up(1, 64501);
+    let (second, mut new) = up(1, 64501);
+    let update = learned(&[64501], &["198.51.100.0/24", "203.0.113.0/24"]);
+    for msg in [
+        first,
+        RibMsg::Update { peer: 1, update },
+        RibMsg::Down {
+            peer: 1,
+            retain: None,
+        },
+        second,
+    ] {
+        tx.send(msg).await.unwrap();
+    }
+    drop(tx);
+    super::run(rib(Some(1)), rx).await;
+    let teardowns = |rx: &mut mpsc::UnboundedReceiver<PeerMsg>| {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|msg| matches!(msg, PeerMsg::Teardown { .. }))
+            .count()
+    };
+    assert_eq!((teardowns(&mut old), teardowns(&mut new)), (1, 0));
+}

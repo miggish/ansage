@@ -216,9 +216,16 @@ impl Rib {
         }
     }
 
-    /// The sender for a peer's messages, while its session is up.
-    pub fn sender(&self, peer: SourceId) -> Option<&mpsc::UnboundedSender<PeerMsg>> {
-        self.peers.get(&peer).map(|p| &p.up.tx)
+    /// Sends `out` to the current sessions. Never blocks: a slow peer must
+    /// not hold up the others.
+    fn send(&self, out: &mut Vec<(SourceId, PeerMsg)>) {
+        for (peer, msg) in out.drain(..) {
+            if let Some(state) = self.peers.get(&peer)
+                && state.up.tx.send(msg).is_err()
+            {
+                warn!(peer, "cannot reach peer task");
+            }
+        }
     }
 
     /// Applies one message; messages for peers go to `out`.
@@ -387,21 +394,18 @@ pub async fn run(mut rib: Rib, mut rx: mpsc::Receiver<RibMsg>) {
             Some(msg) => rib.handle(msg, &mut out),
             None => rib.expire(Instant::now()),
         }
+        rib.send(&mut out);
         for _ in 0..DRAIN_LIMIT {
             match rx.try_recv() {
                 Ok(msg) => rib.handle(msg, &mut out),
                 Err(_) => break,
             }
+            // Before the next message can replace the session it is for.
+            rib.send(&mut out);
         }
         rib.flush(&mut out);
         rib.flush_fib();
-        for (peer, msg) in out.drain(..) {
-            let Some(tx) = rib.sender(peer) else { continue };
-            // Never blocks: a slow peer must not hold up the others.
-            if tx.send(msg).is_err() {
-                warn!(peer, "cannot reach peer task");
-            }
-        }
+        rib.send(&mut out);
     }
     info!(stats = ?rib.stats(), "RIB stopped");
 }
