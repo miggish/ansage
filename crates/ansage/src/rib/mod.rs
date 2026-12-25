@@ -217,7 +217,7 @@ impl Rib {
     }
 
     /// The sender for a peer's messages, while its session is up.
-    pub fn sender(&self, peer: SourceId) -> Option<&mpsc::Sender<PeerMsg>> {
+    pub fn sender(&self, peer: SourceId) -> Option<&mpsc::UnboundedSender<PeerMsg>> {
         self.peers.get(&peer).map(|p| &p.up.tx)
     }
 
@@ -395,9 +395,9 @@ pub async fn run(mut rib: Rib, mut rx: mpsc::Receiver<RibMsg>) {
         rib.flush_fib();
         for (peer, msg) in out.drain(..) {
             let Some(tx) = rib.sender(peer) else { continue };
-            // Exports only go to peers that asked for one, so there is room.
-            if let Err(err) = tx.try_send(msg) {
-                warn!(peer, %err, "cannot reach peer task");
+            // Never blocks: a slow peer must not hold up the others.
+            if tx.send(msg).is_err() {
+                warn!(peer, "cannot reach peer task");
             }
         }
     }

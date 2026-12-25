@@ -86,7 +86,7 @@ fn up(rib: &mut Rib, peer: SourceId, route_refresh: bool) {
         next_hop_ipv6: Some("2001:db8::1".parse().unwrap()),
         next_hop_ipv6_link_local: None,
         oif: None,
-        tx: mpsc::channel(1).0,
+        tx: mpsc::unbounded_channel().0,
     };
     send(rib, RibMsg::Up(Box::new(up)));
 }

@@ -51,8 +51,8 @@ fn rib(limit_v4: Option<u32>) -> Rib {
     })
 }
 
-fn up(peer: SourceId, asn: u32) -> (RibMsg, mpsc::Receiver<PeerMsg>) {
-    let (tx, rx) = mpsc::channel(4);
+fn up(peer: SourceId, asn: u32) -> (RibMsg, mpsc::UnboundedReceiver<PeerMsg>) {
+    let (tx, rx) = mpsc::unbounded_channel();
     let info = PeerInfo {
         asn,
         bgp_id: Ipv4Addr::new(203, 0, 113, peer as u8),
@@ -740,7 +740,7 @@ fn own_prefixes_change_at_runtime() {
 }
 
 /// Up with Graceful Restart: the peer kept forwarding state (F bit) or not.
-fn up_gr(peer: SourceId, forwarding: bool) -> (RibMsg, mpsc::Receiver<PeerMsg>) {
+fn up_gr(peer: SourceId, forwarding: bool) -> (RibMsg, mpsc::UnboundedReceiver<PeerMsg>) {
     let (mut msg, rx) = up(peer, 64501);
     if let RibMsg::Up(up) = &mut msg {
         up.info.graceful_restart = Some(ansage_bgp::session::PeerGr {
@@ -779,7 +779,7 @@ fn stale_count(rib: &Rib, peer: SourceId) -> Option<usize> {
 }
 
 /// Peer 1 up with Graceful Restart, two IPv4 routes and one IPv6 route.
-fn rib_with_gr_peer() -> (Rib, mpsc::Receiver<PeerMsg>) {
+fn rib_with_gr_peer() -> (Rib, mpsc::UnboundedReceiver<PeerMsg>) {
     let mut rib = rib(None);
     let (msg, rx) = up_gr(1, true);
     let v6 = learned_v6(
@@ -991,7 +991,7 @@ fn drain(rib: &mut Rib, drained: bool) -> (DrainChange, Vec<(SourceId, PeerMsg)>
 }
 
 /// Peer 1 eBGP with `drain_prepend = 2`, peer 2 iBGP; both have the table.
-fn rib_for_drain() -> (Rib, [mpsc::Receiver<PeerMsg>; 2]) {
+fn rib_for_drain() -> (Rib, [mpsc::UnboundedReceiver<PeerMsg>; 2]) {
     let mut rib = rib(None);
     rib.config.peers.get_mut(&1).unwrap().drain_prepend = 2;
     rib.config.peers.get_mut(&2).unwrap().drain_prepend = 2;
@@ -1493,7 +1493,7 @@ fn longest_match_and_unreachable_flag() {
 }
 
 /// `up` for a neighbor on a shared link over interface `oif`.
-fn up_on_link(peer: SourceId, asn: u32, oif: u32) -> (RibMsg, mpsc::Receiver<PeerMsg>) {
+fn up_on_link(peer: SourceId, asn: u32, oif: u32) -> (RibMsg, mpsc::UnboundedReceiver<PeerMsg>) {
     let (msg, rx) = up(peer, asn);
     let RibMsg::Up(mut up) = msg else {
         unreachable!()
@@ -1636,7 +1636,10 @@ fn settings_from_config() {
 
 /// A session over IPv6 without `next_hop_ipv4`: only an IPv6 next hop
 /// (2001:db8::1, see `up`), and RFC 8950 agreed or not.
-fn up_ipv6_only(peer: SourceId, extended_next_hop: bool) -> (RibMsg, mpsc::Receiver<PeerMsg>) {
+fn up_ipv6_only(
+    peer: SourceId,
+    extended_next_hop: bool,
+) -> (RibMsg, mpsc::UnboundedReceiver<PeerMsg>) {
     let (msg, rx) = up(peer, 64500 + u32::from(peer));
     let RibMsg::Up(mut up) = msg else {
         unreachable!()
@@ -1834,7 +1837,7 @@ fn refresh_preserves_pending_policy_withdrawals() {
     }
 }
 
-fn transit_rib() -> (Rib, Vec<mpsc::Receiver<PeerMsg>>) {
+fn transit_rib() -> (Rib, Vec<mpsc::UnboundedReceiver<PeerMsg>>) {
     let config: Config = toml::from_str(TRANSIT).unwrap();
     let mut rib = Rib::new(RibConfig::new(&config));
     let mut rxs = Vec::new();
@@ -2945,4 +2948,50 @@ fn routes_with_an_unreachable_next_hop_are_not_exported() {
     for prefix in prefixes {
         assert!(sent(&got[&2], prefix).is_some(), "{prefix}");
     }
+}
+
+#[tokio::test]
+async fn a_busy_peer_still_gets_its_teardown() {
+    let (tx, rx) = mpsc::channel(16);
+    let task = tokio::spawn(super::run(rib(Some(1)), rx));
+    let (up1, mut peer) = up(1, 64501);
+    tx.send(up1).await.unwrap();
+    // The peer task takes nothing while two filter changes ask for refreshes.
+    for local_pref in [200, 300] {
+        let config: Config = toml::from_str(&format!(
+            r#"
+            asn = 64500
+            router_id = "10.0.0.1"
+            [[filter.f.rule]]
+            action = "accept"
+            local_pref = {local_pref}
+            [[neighbor]]
+            address = "127.0.0.1"
+            asn = 64501
+            import = "f"
+            max_prefixes_ipv4 = 1
+            "#
+        ))
+        .unwrap();
+        let settings = PeerSettings::new(&config, &config.neighbors[0]);
+        let settings = Some(settings);
+        tx.send(RibMsg::PeerSettings { peer: 1, settings })
+            .await
+            .unwrap();
+    }
+    let update = learned(&[64501], &["198.51.100.0/24", "203.0.113.0/24"]);
+    tx.send(RibMsg::Update { peer: 1, update }).await.unwrap();
+    drop(tx);
+    task.await.unwrap();
+
+    let mut refreshes = 0;
+    let mut teardowns = 0;
+    while let Ok(msg) = peer.try_recv() {
+        match msg {
+            PeerMsg::RouteRefresh(_) => refreshes += 1,
+            PeerMsg::Teardown { .. } => teardowns += 1,
+            PeerMsg::Export(_) => {}
+        }
+    }
+    assert_eq!((refreshes, teardowns), (2, 1));
 }

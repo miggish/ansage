@@ -166,7 +166,7 @@ pub async fn run(
     // Events for the RIB, in order.
     let mut pending: VecDeque<RibMsg> = VecDeque::new();
     // Messages from the RIB for the current session.
-    let mut from_rib: Option<mpsc::Receiver<PeerMsg>> = None;
+    let mut from_rib: Option<mpsc::UnboundedReceiver<PeerMsg>> = None;
     // Set while an export waits for room in the data queue (a clone of its
     // sender, so the wait does not borrow `conn`).
     let mut waiting_for_room: Option<mpsc::Sender<Bytes>> = None;
@@ -230,7 +230,7 @@ pub async fn run(
                     status::bump(&counters.established);
                     if let Some(c) = &conn {
                         _crash_reg = Some(register_crash(c, &peer, fsm.negotiated()));
-                        let (tx, rx) = mpsc::channel(2);
+                        let (tx, rx) = mpsc::unbounded_channel();
                         let (next_hop_ipv4, next_hop_ipv6) =
                             next_hops(config.next_hop_ipv4, config.next_hop_ipv6, c.local.ip());
                         let link = shared_link(c.local, config.addr.ip());
@@ -582,7 +582,7 @@ fn reject(stream: TcpStream, reason: RejectReason, counters: Arc<PeerCounters>) 
     }
 }
 
-async fn recv(rx: &mut Option<mpsc::Receiver<PeerMsg>>) -> Option<PeerMsg> {
+async fn recv(rx: &mut Option<mpsc::UnboundedReceiver<PeerMsg>>) -> Option<PeerMsg> {
     match rx {
         Some(rx) => rx.recv().await,
         None => std::future::pending().await,

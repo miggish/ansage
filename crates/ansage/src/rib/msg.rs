@@ -166,7 +166,10 @@ pub struct PeerUp {
     /// Interface of the session when the neighbor is on a shared link: its
     /// link-local next hops are reached through it.
     pub oif: Option<u32>,
-    pub tx: mpsc::Sender<PeerMsg>,
+    /// Unbounded, so that nothing in it gets lost. It stays short: an export
+    /// only follows a [`RibMsg::Ready`], a teardown comes once per session,
+    /// and a route refresh once per reload.
+    pub tx: mpsc::UnboundedSender<PeerMsg>,
 }
 
 /// From the RIB to one peer task.
