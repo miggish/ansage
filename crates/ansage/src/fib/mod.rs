@@ -149,8 +149,8 @@ pub struct Fib<K> {
     /// prefixes not taken over yet.
     adopted_ids: HashSet<u32>,
     adopted: HashSet<Prefix>,
-    /// The table they are in: a reload can change the one in the settings.
-    adopted_table: u32,
+    /// Where they are: a reload can change the table and metric.
+    adopted_in: Settings,
     /// Prefixes the table has a connected, boot or static route for.
     local: HashSet<Prefix>,
     log: Log,
@@ -172,7 +172,7 @@ impl<K: Kernel> Fib<K> {
             reports: Vec::new(),
             adopted_ids: HashSet::new(),
             adopted: HashSet::new(),
-            adopted_table: settings.table,
+            adopted_in: settings,
             local: HashSet::new(),
             log: Log::new(0, 0),
         }
@@ -234,7 +234,7 @@ impl<K: Kernel> Fib<K> {
             .map(|nh| nh.id)
             .filter(|id| NEXTHOP_IDS.contains(id))
             .collect();
-        self.adopted_table = self.settings.table;
+        self.adopted_in = self.settings;
         let routes = self.adopted_routes(&ids)?;
         if let Some(&last) = ids.iter().max() {
             self.next_id = last.saturating_add(1).min(PROBE_ID - 1);
@@ -276,6 +276,11 @@ impl<K: Kernel> Fib<K> {
                 }
             }
         }
+        // Sent again, and installed in another table since.
+        gone.retain(|p| {
+            self.entry(p)
+                .is_none_or(|e| e.state() != RouteState::Installed)
+        });
         for &prefix in &gone {
             let reason = "installed before the restart, not sent again";
             self.record(prefix, KernelState::Removed, None, Some(reason.into()));
@@ -285,7 +290,7 @@ impl<K: Kernel> Fib<K> {
 
     /// The prefixes the kernel routes through the nexthop objects `ids`.
     fn adopted_routes(&mut self, ids: &HashSet<u32>) -> io::Result<HashSet<Prefix>> {
-        let routes = self.kernel.routes(self.adopted_table, RTPROT_BGP)?;
+        let routes = self.kernel.routes(self.adopted_in.table, RTPROT_BGP)?;
         Ok(routes
             .into_iter()
             .filter(|r| r.nh_id.is_some_and(|id| ids.contains(&id)))
@@ -360,10 +365,15 @@ impl<K: Kernel> Fib<K> {
                 self.release(old_hop, &mut plan);
             }
             let unchanged = old.is_some_and(|e| e.hop() == hop && e.hop().is_some());
-            // An adopted route is in the kernel: replaced or deleted now.
+            // An adopted route is in the kernel: replaced or deleted now. In
+            // another table it stays until its nexthop object goes: a delete
+            // by prefix could hit another daemon's route there.
+            let moved = (self.adopted_in.table, self.adopted_in.metric)
+                != (self.settings.table, self.settings.metric);
+            let adopted = !moved && self.adopted.remove(&prefix);
             let old_state = old
                 .map(|e| e.state())
-                .or_else(|| self.adopted.remove(&prefix).then_some(RouteState::Failed));
+                .or_else(|| adopted.then_some(RouteState::Failed));
             if unchanged && old_state == Some(RouteState::Installed) {
                 continue;
             }
@@ -468,6 +478,9 @@ impl<K: Kernel> Fib<K> {
         if (old.table, old.metric) == (settings.table, settings.metric) {
             return;
         }
+        // A rollback: the routes replace their adopted copies now.
+        let back =
+            (self.adopted_in.table, self.adopted_in.metric) == (settings.table, settings.metric);
         let mut plan = Plan::default();
         let mut deletes = Vec::new();
         let prefixes: Vec<(Prefix, Entry)> = self
@@ -481,6 +494,9 @@ impl<K: Kernel> Fib<K> {
                 continue;
             }
             deletes.push((Op::DeleteRoute(route_in(old, prefix, None)), Target::None));
+            if back {
+                self.adopted.remove(&prefix);
+            }
             self.plan_route(prefix, Some(entry.state()), entry.hop(), &mut plan);
         }
         plan.routes.extend(deletes);
