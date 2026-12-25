@@ -13,7 +13,7 @@ use crate::anonymize::{Anonymize, Anonymizer, anonymize};
 
 use super::{
     Action, Community, Config, ExportPolicy, Family, Filter, History, ImportPolicy, Kernel,
-    LargeCommunityValue, Neighbor, NeighborRole, PrefixRange, RouteSource, Rule,
+    LargeCommunityValue, Neighbor, NeighborRole, PrefixRange, RouteSource, Rpki, Rule,
 };
 
 /// Stands for a value that was set and is not shown.
@@ -53,6 +53,8 @@ pub struct SharedConfig {
     drain_time: u64,
     metrics_listen: Option<SocketAddr>,
     kernel: Option<SharedKernel>,
+    /// Missing in reports before 0.10.
+    rpki: Option<SharedRpki>,
     history: SharedHistory,
     #[serde(rename = "neighbor")]
     neighbors: Vec<SharedNeighbor>,
@@ -67,6 +69,12 @@ enum SocketPath {
     Default,
     Off,
     Custom,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SharedRpki {
+    caches: Vec<SocketAddr>,
+    startup_wait: u16,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -143,6 +151,7 @@ anonymize!(SharedConfig {
         announce_managed,
         listen,
         metrics_listen,
+        rpki,
         neighbors,
         filters
     ],
@@ -159,6 +168,12 @@ anonymize!(SharedConfig {
         kernel,
         history,
     ],
+});
+
+anonymize!(SharedRpki {
+    replace: [caches],
+    asn: [],
+    keep: [startup_wait],
 });
 
 anonymize!(SharedNeighbor {
@@ -255,6 +270,7 @@ impl From<&Config> for SharedConfig {
             drain_time,
             metrics_listen,
             kernel,
+            rpki,
             history,
             neighbors,
             filters,
@@ -281,6 +297,7 @@ impl From<&Config> for SharedConfig {
             drain_time: *drain_time,
             metrics_listen: *metrics_listen,
             kernel: kernel.as_ref().map(Into::into),
+            rpki: rpki.as_ref().map(Into::into),
             history: history.into(),
             neighbors: neighbors.iter().map(Into::into).collect(),
             filters: filters
@@ -289,6 +306,19 @@ impl From<&Config> for SharedConfig {
                     (name.clone(), rules.iter().map(Into::into).collect())
                 })
                 .collect(),
+        }
+    }
+}
+
+impl From<&Rpki> for SharedRpki {
+    fn from(rpki: &Rpki) -> Self {
+        let Rpki {
+            caches,
+            startup_wait,
+        } = rpki;
+        Self {
+            caches: caches.clone(),
+            startup_wait: *startup_wait,
         }
     }
 }

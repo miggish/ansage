@@ -70,12 +70,16 @@ pub enum Action {
         version: Version,
         pdu: Pdu,
     },
+    /// The cache cannot answer with changes, so the session asks for all data.
+    /// A good time to try a cache that is preferred over this one (RFC 8210
+    /// §8.3).
+    CacheReset,
     /// Apply all of `update` or nothing, then call [`Session::accept`], or
     /// [`Session::reject`] if that fails. Always the last action until then.
     Data {
         update: Update,
         serial: u32,
-        /// Within the limits of the RFC. The data expires `timing.expire`
+        /// [Valid](Timing::is_valid). The data expires `timing.expire`
         /// after the `now` of this [`Session::receive`] call, not after
         /// [`Session::accept`], unless more [`Action::Data`] follows.
         timing: Timing,
@@ -199,8 +203,11 @@ impl Session {
     }
 
     /// Reads complete PDUs from the front of `buf`, up to the end of an
-    /// update.
+    /// update. An answer that comes too late is not read.
     pub fn receive(&mut self, buf: &mut BytesMut, now: Instant, out: &mut Vec<Action>) {
+        if matches!(self.state, State::Querying | State::Receiving) {
+            self.on_timeout(now, out);
+        }
         while matches!(
             self.state,
             State::Querying | State::Receiving | State::Synced
@@ -356,6 +363,7 @@ impl Session {
             }
             (State::Querying, Pdu::CacheReset) if self.incremental => {
                 self.resume = None;
+                out.push(Action::CacheReset);
                 self.query(now, out);
             }
             (State::Receiving, Pdu::Prefix { announce, vrp }) => {
@@ -390,7 +398,21 @@ impl Session {
                         return self.fail(code, frame.bytes.clone(), detail, out);
                     }
                 }
-                self.end_of_data(serial, timing.bounded(), now, out);
+                if !timing.is_valid() {
+                    let Timing {
+                        refresh,
+                        retry,
+                        expire,
+                    } = timing;
+                    let code = ErrorCode::CORRUPT_DATA;
+                    self.report(code, frame.bytes.clone(), "invalid intervals", out);
+                    self.resume = None;
+                    let detail = format!(
+                        "invalid intervals: refresh {refresh}, retry {retry}, expire {expire}"
+                    );
+                    return self.close(CloseReason::Protocol { code, detail }, out);
+                }
+                self.end_of_data(serial, timing, now, out);
             }
             _ => {
                 let code = ErrorCode::CORRUPT_DATA;

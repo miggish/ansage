@@ -40,7 +40,7 @@ for (const name of queue) {
     for (const raw of structs.get(name).split("\n")) {
         const line = raw.trim();
         if (!line || line.startsWith("//")) continue;
-        if (["Kernel", "History"].includes(name) && line.startsWith("#[serde(default")) continue;
+        if (["Kernel", "History", "Rpki"].includes(name) && line.startsWith("#[serde(default")) continue;
         const attr = line.match(/^#\[serde\((rename|skip_serializing_if|serialize_with) = "([^"]+)"\)\]$/);
         if (attr) {
             if (attr[1] === "rename") rename = attr[2];

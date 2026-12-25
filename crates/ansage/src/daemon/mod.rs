@@ -55,6 +55,7 @@ use crate::{
         status::{PeerHandle, Timestamp},
     },
     rib::{self, Rib, RibConfig, RibMsg, SourceId},
+    rpki::Rpki,
 };
 use peer::Peer;
 use reload::Reloads;
@@ -93,6 +94,7 @@ pub struct Daemon {
     log: Log,
     disk: Option<Disk>,
     fib: Option<FibHandle>,
+    rpki: Rpki,
     listeners: Vec<Arc<TcpListener>>,
     listen_neighbors: listen::Neighbors,
     /// What the control socket shows.
@@ -155,6 +157,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
     for addr in &config.listen {
         info!(%addr, "listening");
     }
+    let caches = config.rpki.as_ref().map(|r| r.caches.clone());
     let mut daemon = Daemon {
         recovery,
         path: path.to_owned(),
@@ -166,6 +169,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         log,
         disk: disk.clone(),
         fib,
+        rpki: Rpki::start(caches.unwrap_or_default()),
         listeners,
         listen_neighbors: listen::neighbors(Vec::new()),
         handles: Arc::default(),
@@ -270,6 +274,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         fib.stop(false).await;
     }
     daemon.stop_all(exit).await;
+    daemon.rpki.stop().await;
     let _ = shutdown_tx.send(true);
     if let Some(listener) = listener {
         let _ = listener.await;

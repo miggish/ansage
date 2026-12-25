@@ -95,7 +95,8 @@ const sections = [
 		title: "Global settings",
 		table: null,
 		fields: struct("Config").filter(
-			(f) => !["kernel", "history", "neighbor", "filter"].includes(f.name),
+			(f) =>
+				!["kernel", "rpki", "history", "neighbor", "filter"].includes(f.name),
 		),
 	},
 	{
@@ -109,6 +110,12 @@ const sections = [
 		title: "[kernel]",
 		table: "kernel",
 		fields: struct("Kernel"),
+	},
+	{
+		id: "rpki",
+		title: "[rpki]",
+		table: "rpki",
+		fields: struct("Rpki"),
 	},
 	{
 		id: "history",

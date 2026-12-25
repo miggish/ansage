@@ -83,17 +83,13 @@ impl Default for Timing {
 }
 
 impl Timing {
-    /// The values within the limits of RFC 8210 §6. A cache must send an
-    /// expire interval longer than the other two; if it does not, poll
-    /// earlier, so that the data does not expire between two polls.
-    pub fn bounded(self) -> Self {
-        let expire = self.expire.clamp(600, 172_800);
-        let before_expiry = |secs: u32| if secs < expire { secs } else { expire / 2 };
-        Self {
-            refresh: before_expiry(self.refresh.clamp(1, 86_400)),
-            retry: before_expiry(self.retry.clamp(1, 7200)),
-            expire,
-        }
+    /// Whether the values keep to the limits of RFC 8210 §6. Data must not
+    /// expire before the next poll, so `expire` has to be the longest.
+    pub fn is_valid(&self) -> bool {
+        (1..=86_400).contains(&self.refresh)
+            && (1..=7200).contains(&self.retry)
+            && (600..=172_800).contains(&self.expire)
+            && self.expire > self.refresh.max(self.retry)
     }
 
     pub fn refresh(&self) -> Duration {

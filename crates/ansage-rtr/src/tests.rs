@@ -211,20 +211,33 @@ fn invalid_pdus_are_errors() {
 }
 
 #[test]
-fn timing_stays_within_the_limits() {
+fn timing_has_to_keep_to_the_limits() {
     let timing = |refresh, retry, expire| Timing {
         refresh,
         retry,
         expire,
     };
-    assert_eq!(Timing::default().bounded(), Timing::default());
-    assert_eq!(timing(0, 0, 0).bounded(), timing(1, 1, 600));
-    assert_eq!(
-        timing(u32::MAX, u32::MAX, u32::MAX).bounded(),
-        timing(86_400, 7200, 172_800)
-    );
-    // Data must not expire before the next poll.
-    assert_eq!(timing(3600, 600, 600).bounded(), timing(300, 300, 600));
+    for valid in [
+        Timing::default(),
+        timing(1, 1, 600),
+        timing(599, 599, 600),
+        timing(86_400, 7200, 172_800),
+    ] {
+        assert!(valid.is_valid(), "{valid:?}");
+    }
+    for invalid in [
+        timing(0, 600, 7200),
+        timing(3600, 0, 7200),
+        timing(1, 1, 599),
+        timing(86_401, 600, 172_800),
+        timing(3600, 7201, 172_800),
+        timing(3600, 600, 172_801),
+        // Data must not expire before the next poll.
+        timing(600, 1, 600),
+        timing(1, 600, 600),
+    ] {
+        assert!(!invalid.is_valid(), "{invalid:?}");
+    }
 }
 
 // --- session ---
@@ -501,7 +514,7 @@ fn a_cache_reset_asks_for_all_data() {
     lab.after(3600);
     assert_eq!(
         lab.receive(V1, &[Pdu::CacheReset]),
-        [send(V1, Pdu::ResetQuery)]
+        [Action::CacheReset, send(V1, Pdu::ResetQuery)]
     );
     // A new session is fine for a full data set.
     assert_eq!(
@@ -589,7 +602,7 @@ fn a_cache_that_refuses_version_1_gets_version_0() {
     let (mut lab, _) = Lab::start(Session::resume(point(5)));
     assert_eq!(
         lab.receive(V0, &[Pdu::CacheReset]),
-        [send(V0, Pdu::ResetQuery)]
+        [Action::CacheReset, send(V0, Pdu::ResetQuery)]
     );
 
     // There is nothing below version 0.
@@ -715,6 +728,37 @@ fn a_silent_cache_times_out_and_can_be_resumed() {
     assert_eq!(lab.after(1), [Action::Close(CloseReason::Timeout)]);
     // The incomplete answer is dropped, the last complete one still counts.
     assert_eq!(lab.session.resume_point(), Some(point(1)));
+}
+
+#[test]
+fn an_answer_after_the_deadline_is_not_read() {
+    for answer in [&[][..], &[response(7)]] {
+        let mut lab = Lab::synced(&[]);
+        lab.after(3600);
+        lab.receive(V1, answer);
+        // The caller was busy: both the timer and the input are due.
+        lab.now += Duration::from_secs(60);
+        assert_eq!(
+            lab.receive(V1, &[response(7), end(7, 2)]),
+            [Action::Close(CloseReason::Timeout)]
+        );
+    }
+}
+
+#[test]
+fn an_update_with_invalid_intervals_is_refused() {
+    let mut lab = Lab::synced(&[]);
+    lab.after(3600);
+    let end = Pdu::EndOfData {
+        session_id: 7,
+        serial: 2,
+        timing: Timing {
+            expire: 60,
+            ..Timing::default()
+        },
+    };
+    let actions = lab.receive(V1, &[response(7), end]);
+    assert_failed(&lab, &actions, ErrorCode::CORRUPT_DATA);
 }
 
 #[test]

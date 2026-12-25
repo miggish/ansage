@@ -11,6 +11,7 @@ mod output;
 mod peer;
 mod policy;
 mod rib;
+mod rpki;
 
 use std::{
     io::IsTerminal,

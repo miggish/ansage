@@ -40,6 +40,8 @@ export interface Plan {
     max_prefix_restart: number | null;
     drain_time: number | null;
     kernel: Kernel | null;
+    rpki?: Rpki;
+    rpki_dropped?: string;
     history?: History;
 }
 
@@ -238,6 +240,11 @@ export interface Kernel {
     metric: number;
     families: Array<string>;
     resolve_via_default: boolean;
+}
+
+export interface Rpki {
+    caches: Array<string>;
+    startup_wait: number;
 }
 
 export interface History {

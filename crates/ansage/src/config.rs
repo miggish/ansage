@@ -160,6 +160,8 @@ pub struct Config {
     /// Install the best routes learned from neighbors into the kernel's
     /// routing table. Off without this section; needs CAP_NET_ADMIN.
     pub kernel: Option<Kernel>,
+    /// Where RPKI data comes from. Off without this section.
+    pub rpki: Option<Rpki>,
     /// What `ansage history` remembers.
     #[serde(default)]
     pub history: History,
@@ -170,6 +172,25 @@ pub struct Config {
     pub filters: BTreeMap<String, Filter>,
     #[serde(skip)]
     original: ConfigText,
+}
+
+/// `[rpki]`: where the data for origin validation (RFC 6811) comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rpki {
+    /// RTR caches such as Routinator, by IP address and port, e.g.
+    /// ["127.0.0.1:3323"]. The first one that works is used, the others
+    /// stand by. The connection is not encrypted: keep a cache on this host
+    /// or in a network you trust.
+    pub caches: Vec<SocketAddr>,
+    /// Seconds after the start of ansage that learned routes wait for the
+    /// first complete data, at most 360. 0: do not wait.
+    #[serde(default = "default_startup_wait")]
+    pub startup_wait: u16,
+}
+
+fn default_startup_wait() -> u16 {
+    30
 }
 
 /// What `ansage history` remembers. On by default.
@@ -702,6 +723,34 @@ pub enum Family {
     Ipv6,
 }
 
+impl Rpki {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let invalid = |msg: String| Err(ConfigError::Invalid(format!("rpki: {msg}")));
+        if self.caches.is_empty() {
+            return invalid("caches must not be empty; remove [rpki] to turn it off".into());
+        }
+        for (i, cache) in self.caches.iter().enumerate() {
+            let ip = cache.ip().to_canonical();
+            if cache.port() == 0 || ip.is_unspecified() || ip.is_multicast() {
+                return invalid(format!("{cache} is not the address of a cache"));
+            }
+            let same = |other: &SocketAddr| {
+                (other.ip().to_canonical(), other.port()) == (ip, cache.port())
+            };
+            if self.caches[..i].iter().any(same) {
+                return invalid(format!("cache {cache} is listed twice"));
+            }
+        }
+        if self.startup_wait > MAX_STARTUP_WAIT {
+            return invalid(format!(
+                "startup_wait must be at most {MAX_STARTUP_WAIT} seconds, got {}",
+                self.startup_wait
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Kernel {
     /// `[ipv4, ipv6]`.
     pub fn install_families(&self) -> [bool; 2] {
@@ -768,6 +817,9 @@ pub const MAX_NEIGHBORS: usize = u16::MAX as usize - 1;
 
 /// Upper bound for `drain_time`: a stop that waits longer is a mistake.
 const MAX_DRAIN_TIME: u64 = 3600;
+/// Kernel routes of an earlier run are kept for at most this long, so routes
+/// must not wait longer for RPKI data.
+const MAX_STARTUP_WAIT: u16 = 360;
 
 /// Upper bound for `drain_prepend`; a few prepends already lose against
 /// any other path.
@@ -868,6 +920,9 @@ impl Config {
                     "history: {name} must be at most {MAX_EVENTS}, got {limit}"
                 ));
             }
+        }
+        if let Some(rpki) = &self.rpki {
+            rpki.validate()?;
         }
         let history = &self.history;
         if history.persist && history.events == 0 {
@@ -1200,6 +1255,41 @@ mod tests {
 
     fn neighbor_with(extra: &str) -> String {
         format!("{BASE}[[neighbor]]\naddress = \"192.0.2.2\"\nasn = 64501\n{extra}\n")
+    }
+
+    #[test]
+    fn rpki_needs_addresses_of_caches() {
+        let with = |rpki: &str| parse(&format!("{BASE}[rpki]\n{rpki}\n"));
+        let config = with("caches = [\"127.0.0.1:3323\", \"[2001:db8::1]:323\"]").unwrap();
+        let rpki = config.rpki.unwrap();
+        assert_eq!((rpki.caches.len(), rpki.startup_wait), (2, 30));
+        assert!(parse(BASE).unwrap().rpki.is_none());
+        with("caches = [\"127.0.0.1:3323\"]\nstartup_wait = 0").unwrap();
+        for (rpki, problem) in [
+            ("caches = []", "must not be empty"),
+            ("caches = [\"127.0.0.1:0\"]", "not the address"),
+            ("caches = [\"0.0.0.0:3323\"]", "not the address"),
+            ("caches = [\"[::]:3323\"]", "not the address"),
+            ("caches = [\"[ff02::1]:3323\"]", "not the address"),
+            (
+                "caches = [\"127.0.0.1:3323\", \"[::ffff:127.0.0.1]:3323\"]",
+                "listed twice",
+            ),
+            (
+                "caches = [\"127.0.0.1:3323\"]\nstartup_wait = 361",
+                "at most 360",
+            ),
+        ] {
+            let err = with(rpki).unwrap_err().to_string();
+            assert!(err.contains(problem), "{rpki}: {err}");
+        }
+        for rpki in [
+            "",
+            "caches = [\"localhost:3323\"]",
+            "caches = [\"127.0.0.1\"]",
+        ] {
+            assert!(with(rpki).is_err(), "{rpki}");
+        }
     }
 
     #[test]

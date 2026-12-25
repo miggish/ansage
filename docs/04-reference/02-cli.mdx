@@ -398,7 +398,8 @@ With `--dry-run`, validate and display the plan without applying it.
 The JSON plan lists `added`, `removed`, `updated` and `restarted` neighbors,
 `announce` and `withdraw` prefixes, prefixes that become health-managed in
 `managed` (omitted when there are none) and any changes to kernel settings,
-`max_prefix_restart`, `drain_time` or `history`.
+`max_prefix_restart`, `drain_time`, `rpki` or `history`. `rpki_dropped` names the RPKI cache
+whose data would be dropped because it is no longer configured.
 
 Without `--dry-run`, the daemon re-reads the config and applies the changes.
 

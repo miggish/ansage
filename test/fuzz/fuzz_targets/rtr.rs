@@ -132,7 +132,7 @@ fn pdu(kind: u8, detail: u8) -> Pdu {
     match kind {
         2 => Pdu::CacheReset,
         3 => Pdu::CacheResponse { session_id },
-        4 => Pdu::EndOfData { session_id, serial, timing: Timing::default() },
+        4 => Pdu::EndOfData { session_id, serial, timing: timing(detail) },
         5 => Pdu::SerialNotify { session_id, serial },
         _ => Pdu::Prefix {
             announce: detail & 1 == 0,
@@ -143,6 +143,12 @@ fn pdu(kind: u8, detail: u8) -> Pdu {
             },
         },
     }
+}
+
+/// Rarely invalid.
+fn timing(detail: u8) -> Timing {
+    let expire = if detail == 239 { 0 } else { 7200 };
+    Timing { expire, ..Timing::default() }
 }
 
 /// What holds after any event.
@@ -162,7 +168,7 @@ fn check(session: &Session, before: State, out: &[Action]) {
         count(|a| matches!(a, Action::Data { .. })),
         usize::from(applying && before != State::Applying)
     );
-    if let Some(at) = out.iter().position(|a| !matches!(a, Action::Send { .. })) {
+    if let Some(at) = out.iter().position(|a| matches!(a, Action::Data { .. } | Action::Close(_))) {
         assert_eq!(at + 1, out.len(), "not the last action: {out:?}");
     }
 }

@@ -4,7 +4,7 @@ use std::{collections::HashSet, net::SocketAddr};
 
 use crate::config::Config;
 
-use crate::config::{History, Kernel};
+use crate::config::{History, Kernel, Rpki};
 
 use crate::config::Neighbor;
 
@@ -38,6 +38,13 @@ pub struct Plan {
     /// New `[kernel]` settings: routes move to the new table or metric,
     /// families follow.
     pub kernel: Option<Kernel>,
+    /// New `[rpki]` settings; no caches if the section was removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpki: Option<Rpki>,
+    /// The cache whose data is in use, if it is no longer configured: its data
+    /// is dropped at once. Known to the daemon, not from the configs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpki_dropped: Option<SocketAddr>,
     /// New `[history]` settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<History>,
@@ -142,6 +149,9 @@ pub fn plan(old: &Config, new: &Config) -> Result<Plan, String> {
     if old.kernel != new.kernel {
         plan.kernel = new.kernel.clone();
     }
+    if old.rpki != new.rpki {
+        plan.rpki = Some(new.rpki.clone().unwrap_or_default());
+    }
     if old.history != new.history {
         plan.history = Some(new.history);
     }
@@ -205,6 +215,24 @@ mod tests {
         let history = p.history.unwrap();
         assert_eq!((history.events, history.route_events), (10_000, 0));
         assert!(plan(&parse(&new), &parse(&new)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rpki_changes_without_a_restart() {
+        let with = |rpki: &str| parse(&format!("{BASE}\n[rpki]\ncaches = [{rpki}]\n"));
+        let one = with("\"127.0.0.1:3323\"");
+        let two = with("\"127.0.0.2:3323\", \"127.0.0.1:3323\"");
+        let swapped = with("\"127.0.0.1:3323\", \"127.0.0.2:3323\"");
+        for (old, new, caches) in [
+            (&parse(BASE), &one, 1),
+            (&one, &two, 2),
+            (&two, &swapped, 2),
+            (&one, &parse(BASE), 0),
+        ] {
+            let p = plan(old, new).unwrap();
+            assert_eq!(p.rpki.unwrap().caches.len(), caches);
+        }
+        assert!(plan(&two, &two).unwrap().is_empty());
     }
 
     #[test]
