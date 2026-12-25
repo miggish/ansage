@@ -7,11 +7,16 @@
 use std::iter;
 
 use ansage_bgp::wire::{Prefix, Prefix4, Prefix6};
+use thiserror::Error;
 
 use crate::{
     session::{Change, Update},
     wire::Vrp,
 };
+
+/// Most VRPs in a table, so that a broken cache cannot fill the memory.
+/// Several times the number of all VRPs in 2026.
+pub const MAX_VRPS: usize = 4_000_000;
 
 /// Result of origin validation (RFC 6811 §2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,14 +53,22 @@ macro_rules! net {
 net!(Prefix4, V4);
 net!(Prefix6, V6);
 
-/// One VRP: 16 bytes for IPv4, 28 for IPv6.
+/// A prefix with VRPs: 16 bytes for IPv4, 28 for IPv6.
 #[derive(Debug, Clone, Copy)]
 struct Node<P> {
     prefix: P,
-    max_len: u8,
-    asn: u32,
-    /// The nearest earlier node whose prefix covers this one or is the same.
+    /// The nearest node whose prefix covers this one.
     parent: u32,
+    /// Index of its first entry in [`Nodes::entries`]; they end where those
+    /// of the next node start.
+    first: u32,
+}
+
+/// What a VRP allows for its prefix.
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    asn: u32,
+    max_len: u8,
 }
 
 const _: () = assert!(size_of::<Node<Prefix4>>() == 16 && size_of::<Node<Prefix6>>() == 28);
@@ -64,73 +77,141 @@ const NO_PARENT: u32 = u32::MAX;
 
 /// Sorted by address, then prefix length. A covering prefix therefore comes
 /// before everything it covers, and following `parent` from any node visits
-/// all nodes that cover it.
+/// all nodes that cover it. Each step makes the prefix shorter, so this takes
+/// at most as many steps as an address has bits, whatever the cache sends.
 #[derive(Debug, Clone)]
-struct Nodes<P>(Box<[Node<P>]>);
+struct Nodes<P> {
+    nodes: Box<[Node<P>]>,
+    /// By node, then AS, then maximum length.
+    entries: Box<[Entry]>,
+}
 
 impl<P> Default for Nodes<P> {
     fn default() -> Self {
-        Self(Box::default())
+        Self {
+            nodes: Box::default(),
+            entries: Box::default(),
+        }
     }
 }
 
+/// [`MAX_VRPS`] keeps every index far below this limit.
+fn index(i: usize) -> u32 {
+    u32::try_from(i).unwrap_or(NO_PARENT)
+}
+
 impl<P: Net> Nodes<P> {
-    /// `sorted` as (prefix, maximum length, AS).
-    fn new(sorted: impl Iterator<Item = (P, u8, u32)>) -> Self {
-        let mut nodes: Vec<Node<P>> = Vec::with_capacity(sorted.size_hint().0);
-        for (prefix, max_len, asn) in sorted {
-            let mut parent = u32::try_from(nodes.len()).map_or(NO_PARENT, |n| n.wrapping_sub(1));
-            while let Some(node) = nodes.get(parent as usize) {
-                if node.prefix.covers(prefix) {
-                    break;
-                }
-                parent = node.parent;
-            }
-            nodes.push(Node {
-                prefix,
-                max_len,
-                asn,
-                parent,
-            });
+    /// `sorted` by prefix, AS and maximum length.
+    fn new(sorted: impl Iterator<Item = (P, Entry)> + Clone) -> Self {
+        // Exact sizes: growing step by step would copy megabytes.
+        let (mut prefixes, mut count, mut last) = (0, 0, None);
+        for (prefix, _) in sorted.clone() {
+            prefixes += usize::from(last.replace(prefix) != Some(prefix));
+            count += 1;
         }
-        Self(nodes.into())
+        let mut nodes: Vec<Node<P>> = Vec::with_capacity(prefixes);
+        let mut entries = Vec::with_capacity(count);
+        for (prefix, entry) in sorted {
+            if nodes.last().is_none_or(|n| n.prefix != prefix) {
+                let mut parent = nodes.len().checked_sub(1).map_or(NO_PARENT, index);
+                while let Some(node) = nodes.get(parent as usize) {
+                    if node.prefix.covers(prefix) {
+                        break;
+                    }
+                    parent = node.parent;
+                }
+                nodes.push(Node {
+                    prefix,
+                    parent,
+                    first: index(entries.len()),
+                });
+            }
+            entries.push(entry);
+        }
+        Self {
+            nodes: nodes.into(),
+            entries: entries.into(),
+        }
     }
 
-    /// Nodes whose prefix covers `prefix` or is the same, longest first.
-    fn covering(&self, prefix: P) -> impl Iterator<Item = &Node<P>> {
+    /// Nodes whose prefix covers `prefix` or is the same, longest first, with
+    /// their entries.
+    fn covering(&self, prefix: P) -> impl Iterator<Item = (P, &[Entry])> {
         // A node that covers `prefix` sorts before it, and covers all nodes
         // in between. So it is an ancestor of the last one, or that one.
-        let end = self.0.partition_point(|n| n.prefix <= prefix);
-        let get = |i: u32| self.0.get(i as usize);
-        let last = end.checked_sub(1).and_then(|i| self.0.get(i));
-        iter::successors(last, move |n| get(n.parent)).skip_while(move |n| !n.prefix.covers(prefix))
+        let end = self.nodes.partition_point(|n| n.prefix <= prefix);
+        iter::successors(end.checked_sub(1), |&i| {
+            Some(self.nodes[i].parent as usize).filter(|&i| i < self.nodes.len())
+        })
+        .skip_while(move |&i| !self.nodes[i].prefix.covers(prefix))
+        .map(|i| (self.nodes[i].prefix, self.entries(i)))
+    }
+
+    fn entries(&self, node: usize) -> &[Entry] {
+        let start = |i: usize| {
+            self.nodes
+                .get(i)
+                .map_or(self.entries.len(), |n| n.first as usize)
+        };
+        &self.entries[start(node)..start(node + 1)]
     }
 
     fn validate(&self, prefix: P, len: u8, origin: Option<u32>) -> Validity {
         let mut result = Validity::NotFound;
-        for node in self.covering(prefix) {
+        for (_, entries) in self.covering(prefix) {
+            result = Validity::Invalid;
             // AS 0 allows nobody (RFC 7607), not even a route from AS 0.
-            if len <= node.max_len && node.asn != 0 && origin == Some(node.asn) {
+            let Some(origin) = origin.filter(|&asn| asn != 0) else {
+                break;
+            };
+            // The last entry of an AS has its greatest maximum length.
+            let end = entries.partition_point(|e| e.asn <= origin);
+            if entries[..end]
+                .last()
+                .is_some_and(|e| e.asn == origin && len <= e.max_len)
+            {
                 return Validity::Valid;
             }
-            result = Validity::Invalid;
         }
         result
     }
 
+    fn covering_vrps(&self, prefix: P) -> Vec<Vrp> {
+        self.covering(prefix)
+            .flat_map(|(p, entries)| entries.iter().map(move |e| e.vrp(p)))
+            .collect()
+    }
+
     fn iter(&self) -> impl Iterator<Item = Vrp> {
-        self.0.iter().map(Node::vrp)
+        self.nodes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, n)| self.entries(i).iter().map(|e| e.vrp(n.prefix)))
     }
 }
 
-impl<P: Net> Node<P> {
-    fn vrp(&self) -> Vrp {
+impl Entry {
+    fn vrp(self, prefix: impl Net) -> Vrp {
         Vrp {
-            prefix: self.prefix.wrap(),
-            max_len: self.max_len,
+            prefix: prefix.wrap(),
             asn: self.asn,
+            max_len: self.max_len,
         }
     }
+}
+
+/// Why an update could not be applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ApplyError {
+    /// Announces a record that is already there, or withdraws one that is
+    /// not.
+    #[error("{} {}, maximum length {}, AS{}",
+        if .0.announce { "duplicate" } else { "withdrawal of unknown" },
+        .0.vrp.prefix, .0.vrp.max_len, .0.vrp.asn)]
+    Misfit(Change),
+    /// The table would exceed [`MAX_VRPS`].
+    #[error("more than {MAX_VRPS} records")]
+    TooMany,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -144,21 +225,27 @@ impl VrpTable {
     fn new(sorted: &[Vrp]) -> Self {
         let split = sorted.partition_point(|v| matches!(v.prefix, Prefix::V4(_)));
         let (v4, v6) = sorted.split_at(split);
+        let entry = |v: &Vrp| Entry {
+            asn: v.asn,
+            max_len: v.max_len,
+        };
         Self {
             v4: Nodes::new(v4.iter().filter_map(|v| match v.prefix {
-                Prefix::V4(p) => Some((p, v.max_len, v.asn)),
+                Prefix::V4(p) => Some((p, entry(v))),
                 Prefix::V6(_) => None,
             })),
             v6: Nodes::new(v6.iter().filter_map(|v| match v.prefix {
-                Prefix::V6(p) => Some((p, v.max_len, v.asn)),
+                Prefix::V6(p) => Some((p, entry(v))),
                 Prefix::V4(_) => None,
             })),
         }
     }
 
-    /// Validates a route. `origin` is the last AS of the path, or `None` if
-    /// there is no single one, as with an AS_SET. Such a route is never valid
-    /// (RFC 6811 §2).
+    /// Validates a route. `origin` is the last AS of the path (RFC 6811 §2):
+    ///
+    /// - With an empty path, as on our own and many iBGP routes, it is our own
+    ///   AS.
+    /// - `None` if the path ends in an AS_SET. Such a route is never valid.
     pub fn validate(&self, prefix: &Prefix, origin: Option<u32>) -> Validity {
         match *prefix {
             Prefix::V4(p) => self.v4.validate(p, p.prefix_len(), origin),
@@ -169,8 +256,8 @@ impl VrpTable {
     /// The VRPs that decide about `prefix`, most specific first.
     pub fn covering(&self, prefix: &Prefix) -> Vec<Vrp> {
         match *prefix {
-            Prefix::V4(p) => self.v4.covering(p).map(Node::vrp).collect(),
-            Prefix::V6(p) => self.v6.covering(p).map(Node::vrp).collect(),
+            Prefix::V4(p) => self.v4.covering_vrps(p),
+            Prefix::V6(p) => self.v6.covering_vrps(p),
         }
     }
 
@@ -189,83 +276,91 @@ impl VrpTable {
 
     /// Number of IPv4 and IPv6 VRPs.
     pub fn len(&self) -> [usize; 2] {
-        [self.v4.0.len(), self.v6.0.len()]
+        [self.v4.entries.len(), self.v6.entries.len()]
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == [0, 0]
     }
 
-    /// The table after `update`, and what it changes. If a change does not
-    /// fit, returns it for
+    /// The table after `update`, and what it changes. Pass an error on to
     /// [`Session::reject`](crate::session::Session::reject).
-    pub fn apply(&self, update: Update) -> Result<(Self, Affected), Change> {
+    pub fn apply(&self, update: Update) -> Result<(Self, Affected), ApplyError> {
+        self.apply_within(update, MAX_VRPS)
+    }
+
+    pub(crate) fn apply_within(
+        &self,
+        update: Update,
+        max: usize,
+    ) -> Result<(Self, Affected), ApplyError> {
         let (new, changed) = match update {
-            Update::Full(mut vrps) => {
-                vrps.sort_unstable();
-                if let Some(pair) = vrps.windows(2).find(|w| w[0] == w[1]) {
-                    return Err(Change {
-                        announce: true,
-                        vrp: pair[0],
-                    });
-                }
-                let mut changed = Vec::new();
-                merge(self.iter(), vrps.iter().copied(), |vrp, old, new| {
-                    if old != new {
-                        changed.push(vrp);
-                    }
-                });
-                (vrps, changed)
-            }
-            Update::Changes(mut changes) => {
-                // Stable, so the changes of one VRP stay in order.
-                changes.sort_by_key(|c| c.vrp);
-                let groups = changes.chunk_by(|a, b| a.vrp == b.vrp);
-                // Each change must flip what the previous one left.
-                for group in groups.clone() {
-                    if let Some(pair) = group.windows(2).find(|w| w[0].announce == w[1].announce) {
-                        return Err(pair[1]);
-                    }
-                }
-                let mut vrps = Vec::new();
-                let mut changed = Vec::new();
-                let mut misfit = None;
-                let mut groups = groups.peekable();
-                for vrp in self.iter() {
-                    while let Some(group) = groups.next_if(|g| g[0].vrp < vrp) {
-                        misfit = misfit.or(add(group, &mut vrps, &mut changed));
-                    }
-                    match groups.next_if(|g| g[0].vrp == vrp) {
-                        None => vrps.push(vrp),
-                        Some(group) if group[0].announce => misfit = misfit.or(Some(group[0])),
-                        Some(group) if group[group.len() - 1].announce => vrps.push(vrp),
-                        Some(_) => changed.push(vrp),
-                    }
-                }
-                for group in groups {
-                    misfit = misfit.or(add(group, &mut vrps, &mut changed));
-                }
-                if let Some(change) = misfit {
-                    return Err(change);
-                }
-                (vrps, changed)
-            }
+            Update::Full(vrps) => self.replace(vrps)?,
+            Update::Changes(changes) => self.change(changes)?,
         };
+        if new.len() > max {
+            return Err(ApplyError::TooMany);
+        }
         Ok((Self::new(&new), Affected(Self::new(&changed))))
+    }
+
+    /// All VRPs after a full update, and those that differ.
+    fn replace(&self, mut vrps: Vec<Vrp>) -> Result<(Vec<Vrp>, Vec<Vrp>), ApplyError> {
+        vrps.sort_unstable();
+        if let Some(pair) = vrps.windows(2).find(|w| w[0] == w[1]) {
+            return Err(ApplyError::Misfit(Change {
+                announce: true,
+                vrp: pair[0],
+            }));
+        }
+        let mut changed = Vec::new();
+        merge(self.iter(), vrps.iter().copied(), |vrp, old, new| {
+            if old != new {
+                changed.push(vrp);
+            }
+        });
+        Ok((vrps, changed))
+    }
+
+    /// All VRPs after `changes`, and those that differ.
+    fn change(&self, mut changes: Vec<Change>) -> Result<(Vec<Vrp>, Vec<Vrp>), ApplyError> {
+        // Stable, so the changes of one VRP stay in order.
+        changes.sort_by_key(|c| c.vrp);
+        let mut groups = changes.chunk_by(|a, b| a.vrp == b.vrp).peekable();
+        let mut vrps = Vec::with_capacity(self.len().iter().sum());
+        let mut changed = Vec::new();
+        for vrp in self.iter() {
+            while let Some(group) = groups.next_if(|g| g[0].vrp < vrp) {
+                if present_after(group, false)? {
+                    vrps.push(group[0].vrp);
+                    changed.push(group[0].vrp);
+                }
+            }
+            match groups.next_if(|g| g[0].vrp == vrp) {
+                Some(group) if !present_after(group, true)? => changed.push(vrp),
+                _ => vrps.push(vrp),
+            }
+        }
+        for group in groups {
+            if present_after(group, false)? {
+                vrps.push(group[0].vrp);
+                changed.push(group[0].vrp);
+            }
+        }
+        Ok((vrps, changed))
     }
 }
 
-/// Applies the changes of a VRP that is not in the table. Returns the first
-/// one if it is a withdrawal.
-fn add(group: &[Change], vrps: &mut Vec<Vrp>, changed: &mut Vec<Vrp>) -> Option<Change> {
-    if !group[0].announce {
-        return Some(group[0]);
+/// Whether a VRP is there after `changes` to it. The first change that does
+/// not fit is an error.
+fn present_after(changes: &[Change], mut present: bool) -> Result<bool, ApplyError> {
+    for change in changes {
+        if change.announce == present {
+            return Err(ApplyError::Misfit(*change));
+        }
+        present = change.announce;
     }
-    if group[group.len() - 1].announce {
-        vrps.push(group[0].vrp);
-        changed.push(group[0].vrp);
-    }
-    None
+    Ok(present)
 }
 
 /// Walks two sorted lists and reports for each VRP which of them has it.

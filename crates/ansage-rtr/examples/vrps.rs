@@ -3,8 +3,16 @@
 //! `AS13335,1.0.0.0/24,24,...`):
 //!
 //! `cargo run --release --example vrps vrps.csv`
+//!
+//! glibc keeps freed blocks for later. For the memory of the table alone, set
+//! `MALLOC_MMAP_THRESHOLD_=1048576`.
 
-use std::{error::Error, hint::black_box, time::Instant};
+use std::{
+    error::Error,
+    hash::{BuildHasher, RandomState},
+    hint::black_box,
+    time::Instant,
+};
 
 use ansage_rtr::{
     session::{Change, Update},
@@ -38,18 +46,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The same VRP can come from several trust anchors.
     vrps.sort_unstable();
     vrps.dedup();
+    // Neither the cache nor neighbors send in the order of the table.
+    let hasher = RandomState::new();
+    vrps.sort_by_cached_key(|v| hasher.hash_one(v));
 
     let before = memory("VmRSS:");
     let input = vrps.clone();
     let start = Instant::now();
-    let (table, _) = VrpTable::default()
-        .apply(Update::Full(input))
-        .map_err(|c| format!("{c:?}"))?;
+    let (table, _) = VrpTable::default().apply(Update::Full(input))?;
     println!("load      {:?}, VRPs {:?}", start.elapsed(), table.len());
     let table_kib = memory("VmRSS:").saturating_sub(before);
     println!("memory    {table_kib} KiB for the table");
 
-    // Withdraws 100 VRPs spread over the table.
+    // Withdraws about 100 VRPs spread over the table.
     let changes: Vec<Change> = vrps
         .iter()
         .step_by((vrps.len() / 100).max(1))
@@ -59,17 +68,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         })
         .collect();
     let start = Instant::now();
-    let (_, affected) = table
-        .apply(Update::Changes(changes))
-        .map_err(|c| format!("{c:?}"))?;
+    let (_, affected) = table.apply(Update::Changes(changes))?;
     println!("update    {:?}, {} VRPs", start.elapsed(), affected.len());
 
-    // Looks up in an order that does not follow the table.
-    let step = 7_919;
     let mut valid = 0;
     let start = Instant::now();
-    for i in 0..vrps.len() {
-        let vrp = &vrps[i * step % vrps.len()];
+    for vrp in &vrps {
         valid += usize::from(table.validate(&vrp.prefix, Some(vrp.asn)) == Validity::Valid);
     }
     let each = start.elapsed() / u32::try_from(vrps.len().max(1))?;

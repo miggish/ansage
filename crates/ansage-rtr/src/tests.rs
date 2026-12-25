@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
@@ -8,7 +8,7 @@ use bytes::{Bytes, BytesMut};
 
 use crate::{
     session::{Action, Change, CloseReason, ResumePoint, Session, State, Update},
-    table::{Validity, VrpTable},
+    table::{ApplyError, Validity, VrpTable},
     wire::{
         DecodeError, ErrorCode, ErrorReport, Frame, MAX_PDU_LEN, Pdu, Timing, Version, Vrp,
         split_pdu,
@@ -469,7 +469,7 @@ fn input_after_an_update_waits_for_the_caller() {
         announce: true,
         vrp: v4,
     };
-    lab.session.reject(change, &mut out);
+    lab.session.reject(ApplyError::Misfit(change), &mut out);
     assert_failed(&lab, &out, ErrorCode::DUPLICATE_ANNOUNCEMENT);
 
     let mut lab = start(&mut buf);
@@ -740,21 +740,21 @@ fn a_lost_connection_can_be_resumed() {
 }
 
 #[test]
-fn rejected_data_is_reported_with_its_record() {
-    for (announced, code) in [
-        (true, ErrorCode::DUPLICATE_ANNOUNCEMENT),
-        (false, ErrorCode::UNKNOWN_WITHDRAWAL),
+fn data_the_table_refuses_is_reported_with_its_record() {
+    let known = vrp("192.0.2.0/24", 24, 64500);
+    let unknown = vrp("2001:db8::/32", 48, 64500);
+    for (pdu, code) in [
+        (announce(known), ErrorCode::DUPLICATE_ANNOUNCEMENT),
+        (withdraw(unknown), ErrorCode::UNKNOWN_WITHDRAWAL),
     ] {
-        let mut lab = Lab::synced(&[]);
+        let mut lab = Lab::synced(&[known]);
         lab.after(3600);
-        lab.receive(V1, &[response(7), end(7, 2)]);
-        let vrp = vrp("2001:db8::/32", 48, 64500);
-        let mut actions = Vec::new();
-        let change = Change {
-            announce: announced,
-            vrp,
+        let mut actions = lab.receive(V1, &[response(7), pdu.clone(), end(7, 2)]);
+        let Some(Action::Data { update, .. }) = actions.pop() else {
+            panic!("no data");
         };
-        lab.session.reject(change, &mut actions);
+        let error = table(&[known]).apply(update).unwrap_err();
+        lab.session.reject(error, &mut actions);
         assert_failed(&lab, &actions, code);
         let Action::Send {
             pdu: Pdu::ErrorReport(report),
@@ -763,12 +763,63 @@ fn rejected_data_is_reported_with_its_record() {
         else {
             unreachable!()
         };
-        let pdu = Pdu::Prefix {
-            announce: announced,
-            vrp,
-        };
         assert_eq!(decode(&report.pdu), Ok((V1, pdu)));
     }
+
+    let mut lab = Lab::synced(&[]);
+    lab.after(3600);
+    let mut actions = lab.receive(V1, &[response(7), end(7, 2)]);
+    actions.clear();
+    lab.session.reject(ApplyError::TooMany, &mut actions);
+    assert_failed(&lab, &actions, ErrorCode::INTERNAL_ERROR);
+}
+
+#[test]
+fn the_next_poll_counts_from_the_end_of_data() {
+    let (mut lab, _) = Lab::start(Session::new(V1));
+    let timing = Timing {
+        refresh: 599,
+        retry: 1,
+        expire: 600,
+    };
+    let end = Pdu::EndOfData {
+        session_id: 7,
+        serial: 1,
+        timing,
+    };
+    lab.receive(V1, &[response(7), end]);
+    let received = lab.now;
+    // Applying takes time.
+    lab.after(5);
+    lab.accept();
+    let poll = received + timing.refresh();
+    assert_eq!(lab.session.next_deadline(), Some(poll));
+    assert_eq!(lab.after(594), [serial_query(1)]);
+}
+
+#[test]
+fn changes_need_a_new_serial() {
+    let key = Pdu::RouterKey {
+        announce: true,
+        key_id: [0; 20],
+        asn: 1,
+        key: Bytes::from_static(b"key"),
+    };
+    for record in [announce(vrp("192.0.2.0/24", 24, 64500)), key] {
+        let (mut lab, _) = Lab::start(Session::resume(point(100)));
+        let actions = lab.receive(V1, &[response(7), record, end(7, 100)]);
+        assert_failed(&lab, &actions, ErrorCode::CORRUPT_DATA);
+    }
+}
+
+#[test]
+fn a_notification_older_than_our_data_does_not_hide_a_newer_one() {
+    let mut lab = Lab::synced(&[]);
+    lab.after(3600);
+    // Half the range after 3, but before 1.
+    let old = 2 + (1 << 31);
+    lab.receive(V1, &[response(7), notify(7, 3), notify(7, old), end(7, 1)]);
+    assert_eq!(lab.accept(), [serial_query(1)]);
 }
 
 #[test]
@@ -849,6 +900,10 @@ fn origin_validation_follows_rfc_6811() {
             vrp("10.0.0.0/8", 16, 1),
         ]
     );
+    // The greatest maximum length of an AS counts.
+    let several = [20, 24, 22].map(|max_len| vrp("10.0.0.0/8", max_len, 5));
+    let route = "10.0.0.0/24".parse().unwrap();
+    assert_eq!(self::table(&several).validate(&route, Some(5)), Valid);
     assert_eq!(table.len(), [4, 1]);
 }
 
@@ -865,11 +920,18 @@ fn updates_apply_completely_or_not_at_all() {
         (vec![change(false, c), change(true, a)], change(false, c)),
         (vec![change(true, c), change(true, c)], change(true, c)),
         (vec![change(false, b), change(false, b)], change(false, b)),
+        // The first change that does not fit, not the last.
+        (
+            vec![change(true, b), change(false, b), change(false, b)],
+            change(true, b),
+        ),
     ] {
-        assert_eq!(apply(&changes).unwrap_err(), misfit, "{changes:?}");
+        let error = apply(&changes).unwrap_err();
+        assert_eq!(error, ApplyError::Misfit(misfit), "{changes:?}");
     }
     let twice = Update::Full(vec![a, b, a]);
-    assert_eq!(old.apply(twice).unwrap_err(), change(true, a));
+    let error = old.apply(twice).unwrap_err();
+    assert_eq!(error, ApplyError::Misfit(change(true, a)));
 
     let (new, affected) = apply(&[change(true, c), change(false, v6), change(true, a)]).unwrap();
     assert_eq!(new.iter().collect::<Vec<_>>(), [a, b, c]);
@@ -910,8 +972,68 @@ fn affected_routes_are_those_below_a_changed_vrp() {
     }
 }
 
-/// Compares random tables and updates with a plain list. Few bits, so that
-/// prefixes nest and repeat.
+#[test]
+fn the_size_of_the_table_is_limited_across_updates() {
+    let [a, b, c] = [1, 2, 3].map(|asn| vrp("192.0.2.0/24", 24, asn));
+    let full = Update::Full(vec![a, b, c]);
+    let error = VrpTable::default().apply_within(full, 2).unwrap_err();
+    assert_eq!(error, ApplyError::TooMany);
+
+    let old = table(&[a, b]);
+    let more = Update::Changes(vec![change(true, c)]);
+    assert_eq!(old.apply_within(more, 2).unwrap_err(), ApplyError::TooMany);
+    // Only the result counts.
+    let swap = Update::Changes(vec![change(true, c), change(false, a)]);
+    assert!(old.apply_within(swap, 2).is_ok());
+}
+
+#[test]
+fn every_prefix_length_can_cover() {
+    for (host, bits) in [
+        ("255.255.255.255", 32u8),
+        ("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 128),
+    ] {
+        let addr: std::net::IpAddr = host.parse().unwrap();
+        let prefix = |len| -> Prefix {
+            match addr {
+                std::net::IpAddr::V4(a) => Prefix4::new(a, len).unwrap().into(),
+                std::net::IpAddr::V6(a) => Prefix6::new(a, len).unwrap().into(),
+            }
+        };
+        let vrps: Vec<Vrp> = (0..=bits)
+            .map(|len| Vrp {
+                prefix: prefix(len),
+                max_len: len,
+                asn: u32::from(len) + 1,
+            })
+            .collect();
+        let table = table(&vrps);
+        let covering = table.covering(&prefix(bits));
+        assert!(covering.iter().eq(vrps.iter().rev()));
+        for len in 0..=bits {
+            let own = Some(u32::from(len) + 1);
+            assert_eq!(table.validate(&prefix(len), own), Validity::Valid);
+            assert_eq!(table.validate(&prefix(len), Some(500)), Validity::Invalid);
+        }
+    }
+}
+
+/// A walk over all VRPs of a prefix would take minutes here.
+#[test]
+fn many_vrps_for_one_prefix_do_not_slow_lookups_down() {
+    const COUNT: u32 = 100_000;
+    let vrps: Vec<Vrp> = (1..=COUNT).map(|asn| vrp("10.0.0.0/8", 8, asn)).collect();
+    let (table, affected) = VrpTable::default().apply(Update::Full(vrps)).unwrap();
+    let [inside, outside] = ["10.0.0.0/8", "11.0.0.0/8"].map(|p| p.parse().unwrap());
+    for asn in 1..=COUNT {
+        assert_eq!(table.validate(&inside, Some(asn)), Validity::Valid);
+        assert_eq!(table.validate(&outside, Some(asn)), Validity::NotFound);
+        assert!(!affected.contains(&outside));
+    }
+}
+
+/// Compares random tables and updates with a plain list. Only the first five
+/// bits and the last one vary, so that prefixes nest and repeat.
 #[test]
 fn random_updates_match_a_list() {
     let mut seed = 1u64;
@@ -923,18 +1045,20 @@ fn random_updates_match_a_list() {
         u32::try_from(seed % u64::from(n)).unwrap()
     };
     let mut random_vrp = || {
-        let len = random(6);
-        let bits = random(32);
-        let prefix: Prefix = if random(2) == 0 {
-            let addr = (bits << 27).into();
-            Prefix4::new(addr, len.try_into().unwrap()).unwrap().into()
+        let v4 = random(2) == 0;
+        let width: u8 = if v4 { 32 } else { 128 };
+        let len = [0, 1, 2, 3, 4, 5, width - 1, width][random(8) as usize];
+        let (high, low) = (random(32), random(2));
+        let prefix: Prefix = if v4 {
+            let addr = (high << 27 | low).into();
+            Prefix4::new(addr, len).unwrap().into()
         } else {
-            let addr = (u128::from(bits) << 123).into();
-            Prefix6::new(addr, len.try_into().unwrap()).unwrap().into()
+            let addr = (u128::from(high) << 123 | u128::from(low)).into();
+            Prefix6::new(addr, len).unwrap().into()
         };
         Vrp {
             prefix,
-            max_len: u8::try_from(len + random(3)).unwrap(),
+            max_len: width.min(len + u8::try_from(random(3)).unwrap()),
             asn: random(3),
         }
     };
@@ -978,6 +1102,40 @@ fn random_updates_match_a_list() {
         };
         let (new, affected) = table.apply(update).unwrap();
         table = new;
+
+        // Changes that may not fit: the first misfit of any VRP is reported.
+        let changes: Vec<Change> = (0..6)
+            .map(|i| {
+                let vrp = if i % 2 == 0 {
+                    random_vrp()
+                } else {
+                    // Often there already.
+                    *list.iter().nth(i).unwrap_or(&vrp("::/0", 0, 1))
+                };
+                change((round >> i) & 1 == 0, vrp)
+            })
+            .collect();
+        let mut after = list.clone();
+        let mut misfits = BTreeMap::new();
+        for c in &changes {
+            let fits = if c.announce {
+                after.insert(c.vrp)
+            } else {
+                after.remove(&c.vrp)
+            };
+            if !fits {
+                misfits.entry(c.vrp).or_insert(*c);
+            }
+        }
+        match table.apply(Update::Changes(changes)) {
+            Ok((new, _)) => {
+                assert!(misfits.is_empty());
+                assert!(new.iter().eq(after));
+            }
+            Err(ApplyError::Misfit(c)) => assert_eq!(misfits.get(&c.vrp), Some(&c)),
+            Err(ApplyError::TooMany) => panic!("not that many"),
+        }
+
         assert!(table.iter().eq(list.iter().copied()), "round {round}");
         for _ in 0..20 {
             let route = random_vrp();

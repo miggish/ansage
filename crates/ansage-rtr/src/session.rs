@@ -18,17 +18,20 @@ use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 
-use crate::wire::{
-    DecodeError, ErrorCode, ErrorReport, Frame, HEADER_LEN, Pdu, Timing, Version, Vrp, split_pdu,
+use crate::{
+    table::{ApplyError, MAX_VRPS},
+    wire::{
+        DecodeError, ErrorCode, ErrorReport, Frame, HEADER_LEN, Pdu, Timing, Version, Vrp,
+        split_pdu,
+    },
 };
 
 /// How long to wait for the next part of an answer. Notifications do not
 /// count. The RFC names no value; caches send even full data sets without long
 /// pauses.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
-/// Most records in one answer, so that a broken cache cannot fill the memory.
-/// Several times the number of all VRPs in 2026.
-const MAX_RECORDS: usize = 4_000_000;
+/// Most records in one answer, router keys included.
+const MAX_RECORDS: usize = MAX_VRPS;
 
 /// Whether serial `a` comes after `b`; serials wrap around (RFC 1982). Two
 /// serials half the range apart have no order.
@@ -68,13 +71,13 @@ pub enum Action {
         pdu: Pdu,
     },
     /// Apply all of `update` or nothing, then call [`Session::accept`], or
-    /// [`Session::reject`] if a change does not fit the current data. Always
-    /// the last action until then.
+    /// [`Session::reject`] if that fails. Always the last action until then.
     Data {
         update: Update,
         serial: u32,
         /// Within the limits of the RFC. The data expires `timing.expire`
-        /// after now, unless more [`Action::Data`] follows.
+        /// after the `now` of this [`Session::receive`] call, not after
+        /// [`Session::accept`], unless more [`Action::Data`] follows.
         timing: Timing,
     },
     /// Close the connection after sending what came before.
@@ -125,7 +128,7 @@ pub struct Session {
     /// The last accepted update; cleared when it can no longer be trusted.
     resume: Option<ResumePoint>,
     /// The update the caller is applying, and when to poll after it.
-    applying: Option<(ResumePoint, Duration)>,
+    applying: Option<(ResumePoint, Instant)>,
     /// The current query asks for changes only.
     incremental: bool,
     /// Of the answer that is being received.
@@ -247,12 +250,12 @@ impl Session {
 
     /// The update of the last [`Action::Data`] is in use.
     pub fn accept(&mut self, now: Instant, out: &mut Vec<Action>) {
-        let Some((point, refresh)) = self.applying.take() else {
+        let Some((point, refresh_at)) = self.applying.take() else {
             return;
         };
         self.resume = Some(point);
         self.state = State::Synced;
-        self.deadline = Some(now + refresh);
+        self.deadline = Some(refresh_at);
         if let Some((session_id, serial)) = self.notified.take()
             && session_id == point.session_id
             && newer(serial, point.serial)
@@ -261,12 +264,18 @@ impl Session {
         }
     }
 
-    /// `change` of the last [`Action::Data`] does not fit the current data: a
-    /// record that is already there or, for a withdrawal, one that is not.
-    pub fn reject(&mut self, change: Change, out: &mut Vec<Action>) {
+    /// The update of the last [`Action::Data`] could not be applied.
+    pub fn reject(&mut self, error: ApplyError, out: &mut Vec<Action>) {
         if self.state != State::Applying {
             return;
         }
+        let change = match error {
+            ApplyError::Misfit(change) => change,
+            ApplyError::TooMany => {
+                let code = ErrorCode::INTERNAL_ERROR;
+                return self.fail(code, Bytes::new(), "too many records", out);
+            }
+        };
         let (code, detail) = if change.announce {
             (ErrorCode::DUPLICATE_ANNOUNCEMENT, "duplicate announcement")
         } else {
@@ -370,13 +379,18 @@ impl Session {
                 }
                 if self.incremental
                     && let Some(point) = self.resume
-                    && serial != point.serial
                     && !newer(serial, point.serial)
                 {
                     let code = ErrorCode::CORRUPT_DATA;
-                    return self.fail(code, frame.bytes.clone(), "serial went back", out);
+                    if serial != point.serial {
+                        return self.fail(code, frame.bytes.clone(), "serial went back", out);
+                    }
+                    if self.received > 0 {
+                        let detail = "changes without a new serial";
+                        return self.fail(code, frame.bytes.clone(), detail, out);
+                    }
                 }
-                self.end_of_data(serial, timing.bounded(), out);
+                self.end_of_data(serial, timing.bounded(), now, out);
             }
             _ => {
                 let code = ErrorCode::CORRUPT_DATA;
@@ -402,10 +416,13 @@ impl Session {
         if expected.is_some_and(|id| id != session_id) {
             return self.session_changed(frame, out);
         }
+        // Older than our data. This has to come first: serials have an order
+        // only within half their range, here the half after our own.
+        if self.resume.is_some_and(|p| !newer(serial, p.serial)) {
+            return;
+        }
         if self.state == State::Synced {
-            if self.resume.is_some_and(|p| newer(serial, p.serial)) {
-                self.query(now, out);
-            }
+            self.query(now, out);
         } else if self
             .notified
             .is_none_or(|(id, last)| id != session_id || newer(serial, last))
@@ -439,7 +456,7 @@ impl Session {
         true
     }
 
-    fn end_of_data(&mut self, serial: u32, timing: Timing, out: &mut Vec<Action>) {
+    fn end_of_data(&mut self, serial: u32, timing: Timing, now: Instant, out: &mut Vec<Action>) {
         let records = std::mem::take(&mut self.records);
         let update = if self.incremental {
             Update::Changes(records)
@@ -451,7 +468,7 @@ impl Session {
             session_id: self.session_id,
             serial,
         };
-        self.applying = Some((point, timing.refresh()));
+        self.applying = Some((point, now + timing.refresh()));
         self.state = State::Applying;
         self.deadline = None;
         out.push(Action::Data {

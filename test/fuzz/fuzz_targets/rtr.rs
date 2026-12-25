@@ -8,7 +8,8 @@
 use std::time::Instant;
 
 use ansage_rtr::{
-    session::{Action, Change, ResumePoint, Session, State, Update},
+    session::{Action, ResumePoint, Session, State, Update},
+    table::{ApplyError, VrpTable},
     wire::{Pdu, Timing, Version, Vrp, split_pdu},
 };
 use bytes::BytesMut;
@@ -47,13 +48,16 @@ fn session(data: &[u8]) {
     let mut now = Instant::now();
     let mut out = Vec::new();
     let mut buf = BytesMut::new();
+    let mut table = VrpTable::default();
+    // An update that is not applied yet.
+    let mut waiting: Option<Update> = None;
     session.start(now, &mut out);
-    check(&session, &out);
+    check(&session, State::Idle, &out);
 
     while let [event, detail, rest @ ..] = data {
         data = rest;
         out.clear();
-        let was_closed = session.state() == State::Closed;
+        let before = session.state();
         match event % 8 {
             // Raw bytes, in pieces of any size.
             0 => {
@@ -64,8 +68,8 @@ fn session(data: &[u8]) {
             1 => {
                 if let Some(at) = session.next_deadline() {
                     now = at;
-                    session.on_timeout(now, &mut out);
                 }
+                session.on_timeout(now, &mut out);
             }
             2 if *detail == 0 => session.connection_closed(&mut out),
             // Mostly the version and session in use, or nothing gets far.
@@ -77,33 +81,48 @@ fn session(data: &[u8]) {
         if out.is_empty() {
             session.receive(&mut buf, now, &mut out);
         }
-        assert!(!was_closed || out.is_empty(), "action after the end: {out:?}");
-        check(&session, &out);
+        check(&session, before, &out);
 
         if let Some(Action::Data { update, .. }) = out.last() {
-            let change = match update {
-                Update::Full(vrps) => vrps.first().map(|&vrp| Change { announce: true, vrp }),
-                Update::Changes(changes) => changes.first().copied(),
-            };
-            out.clear();
-            match change {
-                Some(change) if event & 0x80 != 0 => {
-                    session.reject(change, &mut out);
-                    assert!(matches!(out[..], [Action::Send { .. }, Action::Close(_)]));
-                    assert_eq!(session.resume_point(), None);
-                }
-                _ => {
-                    session.accept(now, &mut out);
+            assert!(waiting.is_none());
+            waiting = Some(update.clone());
+        }
+        // Sometimes other events come first.
+        if event & 0x80 != 0 {
+            continue;
+        }
+        let Some(update) = waiting.take() else {
+            continue;
+        };
+        out.clear();
+        let before = session.state();
+        let result = if event & 0x40 != 0 && *detail == 255 {
+            Err(ApplyError::TooMany)
+        } else {
+            table.apply(update)
+        };
+        match result {
+            Ok((new, _)) => {
+                session.accept(now, &mut out);
+                if before == State::Applying {
+                    table = new;
                     assert!(session.resume_point().is_some());
                 }
             }
-            check(&session, &out);
+            Err(error) => {
+                session.reject(error, &mut out);
+                if before == State::Applying {
+                    assert!(matches!(out[..], [Action::Send { .. }, Action::Close(_)]));
+                    assert_eq!(session.resume_point(), None);
+                }
+            }
         }
+        check(&session, before, &out);
     }
     out.clear();
-    let was_closed = session.state() == State::Closed;
+    let before = session.state();
     session.connection_closed(&mut out);
-    assert_eq!(out.len(), usize::from(!was_closed));
+    check(&session, before, &out);
     assert_eq!(session.state(), State::Closed);
 }
 
@@ -120,23 +139,30 @@ fn pdu(kind: u8, detail: u8) -> Pdu {
             vrp: Vrp {
                 prefix: "192.0.2.0/24".parse().unwrap(),
                 max_len: 24,
-                asn: detail.into(),
+                asn: (detail >> 1 & 7).into(),
             },
         },
     }
 }
 
-/// What holds between any two events.
-fn check(session: &Session, out: &[Action]) {
-    let closed = session.state() == State::Closed;
-    let applying = session.state() == State::Applying;
+/// What holds after any event.
+fn check(session: &Session, before: State, out: &[Action]) {
+    let state = session.state();
+    let closed = state == State::Closed;
+    let applying = state == State::Applying;
     assert_eq!(session.next_deadline().is_none(), closed || applying);
-    for (i, action) in out.iter().enumerate() {
-        let last = i + 1 == out.len();
-        match action {
-            Action::Close(_) => assert!(last && closed),
-            Action::Data { .. } => assert!(last && applying),
-            Action::Send { .. } => {}
-        }
+    if before == State::Closed {
+        assert!(closed && out.is_empty(), "action after the end: {out:?}");
+        return;
+    }
+    // The caller hears about an end and about data exactly once.
+    let count = |f: fn(&Action) -> bool| out.iter().filter(|&a| f(a)).count();
+    assert_eq!(count(|a| matches!(a, Action::Close(_))), usize::from(closed));
+    assert_eq!(
+        count(|a| matches!(a, Action::Data { .. })),
+        usize::from(applying && before != State::Applying)
+    );
+    if let Some(at) = out.iter().position(|a| !matches!(a, Action::Send { .. })) {
+        assert_eq!(at + 1, out.len(), "not the last action: {out:?}");
     }
 }

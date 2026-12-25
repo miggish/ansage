@@ -52,12 +52,12 @@ impl Version {
 }
 
 /// Validated ROA Payload: `asn` may originate `prefix` and its more specific
-/// prefixes up to `max_len`.
+/// prefixes up to `max_len`. The table relies on this field order for sorting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Vrp {
     pub prefix: Prefix,
-    pub max_len: u8,
     pub asn: u32,
+    pub max_len: u8,
 }
 
 /// Timing parameters in seconds, as the cache sent them (RFC 8210 §6).
