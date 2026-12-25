@@ -1,0 +1,112 @@
+---
+title: ansage, BIRD, FRR, GoBGP and ExaBGP
+seoTitle: BIRD vs FRR vs GoBGP vs ExaBGP vs ansage
+description: Compare open-source BGP daemons for Linux by kernel routes, default policy, health checks, monitoring and protocol support, and see when to use which.
+---
+
+All five speak BGP on Linux. They differ in what else they do: BIRD and FRR are full routing
+suites, GoBGP is built to be driven over an API, ExaBGP connects BGP to your own scripts, and
+ansage announces your prefixes and routes at the edge of a network.
+
+## Which one to use
+
+| You want to | Use |
+|---|---|
+| Announce your own prefixes from servers: anycast, a VPS's IPv6 range | ansage; ExaBGP if you need no learned routes in the kernel |
+| Pass a transit's routes on to a few customers, with leak protection | ansage, BIRD or FRR |
+| Run OSPF next to BGP | BIRD or FRR |
+| Run IS-IS, or an EVPN fabric | FRR |
+| Run an IXP route server or a route reflector | BIRD, FRR or GoBGP |
+| Control BGP from your own software over gRPC | GoBGP |
+| Send FlowSpec rules from a script | ExaBGP or GoBGP |
+
+ansage is the youngest of the five and has the smallest feature set. If you already run one of
+the others and it does what you need, that is a good reason to keep it.
+
+## Features
+
+"Not documented" means that we did not find it in the project's documentation.
+
+| | ansage | BIRD | FRR | GoBGP | ExaBGP |
+|---|---|---|---|---|---|
+| Version compared | 0.10.0 | 3.4.1 | 10.7.1 | 4.12.0 | 5.0.15 |
+| License | MIT | GPL | GPLv2 | Apache 2.0 | BSD 3-Clause |
+| Other routing protocols | no | OSPF, RIP, Babel | OSPF, IS-IS, RIP, EIGRP, PIM, Babel and more | no | no |
+| Learned routes in the Linux kernel | yes, with `[kernel]` | yes | yes | through FRR's or Quagga's zebra | no |
+| eBGP without a policy | accepts nothing, sends own prefixes | requires an explicit policy | accepts and sends nothing (traditional profile) | accepts and sends everything | leaves routes to your program |
+| BGP roles (RFC 9234) | yes | yes | yes | not documented | yes; leaks are logged |
+| RPKI origin validation | yes, with `[rpki]` | yes | yes | yes | not documented |
+| Graceful Restart (RFC 4724) | yes | yes | yes | yes | yes |
+| Drain with GRACEFUL_SHUTDOWN (RFC 8326) | `ansage drain` | not documented as a command | `bgp graceful-shutdown` | not documented | not documented |
+| Service health checks | your script, with leases | not documented | not documented | not documented | built in |
+| Prometheus endpoint | yes | not documented | not documented | yes | no |
+| API | read-only HTTP and JSON, live events | `birdc` | JSON in the CLI; gRPC (experimental) | gRPC | JSON to and from your program |
+
+## What ansage does not have
+
+| | ansage | BIRD | FRR | GoBGP | ExaBGP |
+|---|---|---|---|---|---|
+| Route reflector | no | yes | yes | yes | yes |
+| Route server | no | yes | yes | yes | not documented |
+| ADD-PATH | no | yes | yes | yes | yes |
+| BFD | no | yes | yes | yes | not documented |
+| FlowSpec | no | yes | receives rules | yes | yes |
+| EVPN | no | experimental | yes | experimental | yes |
+
+The full list is in [Supported standards](/docs/reference/standards#not-supported).
+
+## ansage and BIRD
+
+BIRD has a filter language with functions and variables, which can express policies that
+ansage's [list of rules](/docs/guides/transit#filters) cannot. It also speaks OSPF and works
+as a route server.
+
+ansage is a smaller tool for a smaller job. Announcing a prefix is one line of TOML, and
+withdrawing it at runtime is one command, without a config change. `ansage test` shows
+[what happens to a route](/docs/guides/test) and why.
+
+## ansage and FRR
+
+FRR covers the most protocols of the five and has a CLI in the style of Cisco IOS. Choose it for
+data center fabrics, for IS-IS, or if your team already works with that CLI.
+
+ansage is one process with one config file. It can
+[preview a reload](/docs/guides/reload#see-the-impact-first) with its effect on each neighbor,
+and [upgrade itself](/docs/guides/upgrades) and put the old version back if a neighbor does not
+return.
+
+## ansage and GoBGP
+
+GoBGP suits software that manages BGP itself: everything is reachable over gRPC, and it can be
+embedded as a Go library. To put routes into the kernel it needs zebra next to it.
+
+ansage installs routes itself. Changes go through the config file and the `ansage` command; its
+HTTP API only reads. A GoBGP neighbor without a policy accepts and sends all routes, so set
+policies there before you connect it to an upstream.
+
+## ansage and ExaBGP
+
+This is the closest comparison if you run anycast services. ExaBGP comes with a health check
+(`exabgp healthcheck`) that has rise and fall counts and can withdraw a prefix or announce it with
+a worse MED. With ansage you bring the check: a
+[short script](/docs/guides/health-checks#a-complete-health-check) that calls `ansage announce` and
+`ansage withdraw`. If the script dies, a [lease](/docs/guides/health-checks#withdraw-if-the-checker-stops)
+withdraws the prefix.
+
+ExaBGP does not touch the kernel's routing table. ansage can, so a server can also send its
+outgoing traffic the way BGP says. ExaBGP supports many more address families, FlowSpec among them.
+
+## Try ansage next to your current daemon
+
+You do not have to switch to find out. [Shadow testing](/docs/guides/test) runs ansage next to
+your current BGP speaker, and [Router configs](/docs/guides/router-config) shows how to peer it with
+FRR and BIRD.
+
+## Sources
+
+Checked on 25 December 2026 against the
+[BIRD user's guide](https://bird.nic.cz/doc/latest/),
+[FRR documentation](https://docs.frrouting.org/en/latest/),
+[GoBGP documentation](https://github.com/osrg/gobgp/tree/master/docs/sources) and
+[ExaBGP wiki](https://github.com/Exa-Networks/exabgp/wiki). Something wrong or out of date?
+[Open an issue](https://github.com/miggish/ansage/issues).
