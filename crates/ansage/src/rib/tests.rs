@@ -3059,3 +3059,27 @@ async fn a_teardown_does_not_reach_the_next_session() {
     };
     assert_eq!((teardowns(&mut old), teardowns(&mut new)), (1, 0));
 }
+
+#[test]
+fn an_unreachable_backup_does_not_recheck_exports() {
+    let (mut rib, _rxs) = transit_rib();
+    let prefer = |peer, path: &[u32], hop: u8| {
+        let mut update = learned(path, &["8.8.8.0/24"]);
+        update.attrs[2] = PathAttr::NextHop(Ipv4Addr::new(127, 0, 0, hop));
+        RibMsg::Update { peer, update }
+    };
+    step(
+        &mut rib,
+        vec![prefer(1, &[64501], 11), prefer(3, &[64502, 1], 13)],
+    );
+    let hop = |addr| Gateway::new(a4(addr), None, None);
+    for (addr, rechecked) in [("127.0.0.13", false), ("127.0.0.11", true)] {
+        for reachable in [false, true] {
+            let change = RibMsg::NextHops(vec![(hop(addr), reachable)]);
+            rib.handle(change, &mut Vec::new());
+            let dirty = &rib.peers[&2].out.dirty;
+            assert_eq!(dirty.contains_key(&p("8.8.8.0/24")), rechecked, "{addr}");
+            step(&mut rib, vec![]);
+        }
+    }
+}
