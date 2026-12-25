@@ -10,7 +10,7 @@ bun install
 bun run dev              # http://localhost:3100 (next dev)
 bun run build            # -> out/
 bun run start            # serves out/ like the host should (PORT, default 3100)
-bun run deploy           # build, then upload out/ to Mycel Pages (miggi deploy, mycel.jsonc)
+bun run deploy           # build, then upload out/ to Mycel Pages (miggi deploy .deploy)
 bun run check:md         # against a running site: llms.txt, .md pages, no leftover JSX
 bun run lint             # Biome (bun run format applies fixes)
 ```
@@ -38,16 +38,25 @@ so reload the page after editing an MDX file; a `.md` page or llms.txt only chan
 
 The site is meant for Mycel Pages, on `ansage.sh` and `www.ansage.sh`: `mycel.jsonc` holds
 the site's settings (it was written by `miggi pages init`), and `bun run deploy` builds and
-uploads `out/` with `miggi deploy` (the first deploy creates the site). The file manages the
+uploads `out/` with `miggi deploy .deploy` (the first deploy creates the site). The file manages the
 site: a key left out is reset to its default on every deploy.
 
 `out/` is plain files: `/docs/guides/drain` is `out/docs/guides/drain.html`, so the host has to
 serve `<path>.html` for `<path>` (Mycel: `html_handling`, Vercel: `cleanUrls`, nginx:
 `try_files $uri $uri.html $uri/ =404`) and `404.html` for anything else.
 
-`Accept: text/markdown` on a docs URL needs a rule that looks at request headers: `vercel.json`
-and `src/serve.ts` have one, Mycel has none (its rules match the path). Agents still get every
-page at its `.md` URL and in llms.txt.
+Mycel, Vercel and the local export server support `Accept: text/markdown` on docs URLs.
+The build expands `mycel.jsonc` into `.deploy/mycel.json` with a canonical Link header for
+each Markdown file. Preview it locally with `miggi deploy .deploy --dry-run` after building.
+
+## Search and sharing
+
+Keep `title` short for the sidebar. Set an optional `seoTitle` in MDX frontmatter for the
+browser title, social preview and article metadata. `src/app/og/[slug]/route.tsx`
+renders a 1200×630 card per page, on request in development and at build time for static hosting:
+`/docs/guides/drain` has `/og/guides-drain.png`, the home page `/og/home.png`.
+Sitemap dates come from the latest Git commit touching each page's sources, including
+`config.rs` for the configuration reference. Shallow clones and archives omit dates.
 
 ## Notes
 

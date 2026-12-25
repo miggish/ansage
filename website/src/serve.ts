@@ -4,6 +4,7 @@
 //
 // usage: bun src/serve.ts   (PORT, default 3100)
 import { join, normalize } from "node:path";
+import { siteUrl } from "./lib/site";
 
 const out = join(import.meta.dir, "../out");
 const port = Number(Bun.env.PORT ?? 3100);
@@ -28,7 +29,10 @@ async function file(path: string, headers: Record<string, string> = {}) {
 	const f = Bun.file(path);
 	if (!(await f.exists())) return undefined;
 	const type: Record<string, string> = path.endsWith(".md")
-		? { "Content-Type": "text/markdown; charset=utf-8" }
+		? {
+				Link: `<${siteUrl}${path.slice(out.length, -3)}>; rel="canonical"`,
+				"Content-Type": "text/markdown; charset=utf-8",
+			}
 		: {};
 	return new Response(f, { headers: { ...type, ...headers } });
 }

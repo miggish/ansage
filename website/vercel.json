@@ -21,7 +21,8 @@
 			"dest": "/docs.md",
 			"headers": {
 				"Content-Type": "text/markdown; charset=utf-8",
-				"Vary": "Accept"
+				"Vary": "Accept",
+				"Link": "<https://ansage.sh/docs>; rel=\"canonical\""
 			}
 		},
 		{
@@ -38,7 +39,8 @@
 			"dest": "/docs/$1.md",
 			"headers": {
 				"Content-Type": "text/markdown; charset=utf-8",
-				"Vary": "Accept"
+				"Vary": "Accept",
+				"Link": "<https://ansage.sh/docs/$1>; rel=\"canonical\""
 			}
 		}
 	],
@@ -58,6 +60,24 @@
 				{
 					"key": "Vary",
 					"value": "Accept"
+				}
+			]
+		},
+		{
+			"source": "/docs.md",
+			"headers": [
+				{
+					"key": "Link",
+					"value": "<https://ansage.sh/docs>; rel=\"canonical\""
+				}
+			]
+		},
+		{
+			"source": "/docs/:slug(.*).md",
+			"headers": [
+				{
+					"key": "Link",
+					"value": "<https://ansage.sh/docs/:slug>; rel=\"canonical\""
 				}
 			]
 		}

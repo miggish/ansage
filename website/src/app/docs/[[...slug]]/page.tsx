@@ -5,8 +5,9 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { loadDocs } from "@/content";
 import { schema } from "@/lib/config-markdown.mjs";
+import { metadataFor, StructuredData } from "@/lib/seo";
 import { compilePage } from "@/mdx";
-import { DocsPage, markdownUrl } from "@/views/docs";
+import { DocsPage } from "@/views/docs";
 
 type Props = { params: Promise<{ slug?: string[] }> };
 
@@ -27,12 +28,7 @@ function findPage(slug: string[] = []) {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
 	const { page } = findPage((await params).slug);
 	if (!page) return {};
-	return {
-		title: page.url === "/docs" ? "ansage docs" : `${page.title} · ansage`,
-		description: page.description,
-		// lets agents that land on the HTML page find its Markdown form
-		alternates: { types: { "text/markdown": markdownUrl(page) } },
-	};
+	return metadataFor(page);
 }
 
 export default async function Page({ params }: Props) {
@@ -44,5 +40,10 @@ export default async function Page({ params }: Props) {
 		for (const s of schema.sections)
 			toc.push({ depth: 2, id: s.id, text: s.title });
 	}
-	return <DocsPage docs={docs} page={page} Content={Content} toc={toc} />;
+	return (
+		<>
+			<StructuredData page={page} />
+			<DocsPage docs={docs} page={page} Content={Content} toc={toc} />
+		</>
+	);
 }

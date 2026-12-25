@@ -8,7 +8,7 @@
 		"dev": "bun run content && next dev -p 3100",
 		"build": "bun run content && next build && pagefind --site out --quiet",
 		"start": "bun src/serve.ts",
-		"deploy": "bun run build && miggi deploy",
+		"deploy": "bun run build && miggi deploy .deploy",
 		"check:md": "bun scripts/check-md.mjs",
 		"types:check": "bun scripts/extract-config.mjs && next typegen && tsc --noEmit",
 		"lint": "biome check",
