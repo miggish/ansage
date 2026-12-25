@@ -201,19 +201,18 @@ pub(super) fn run<K: Kernel>(
                 let _ = done.send(());
                 return;
             }
-            Err(std_mpsc::RecvTimeoutError::Timeout) => {
-                let now = Instant::now();
-                if adopt_until.is_some_and(|at| at <= now) {
-                    adopt_until = end_adoption(&mut fib, "waited long enough");
-                }
-                if next_sweep.is_some_and(|at| at <= now) || resolve_at.is_some_and(|at| at <= now)
-                {
-                    next_sweep = None;
-                    resolve_at = None;
-                    fib.refresh();
-                }
-            }
+            Err(std_mpsc::RecvTimeoutError::Timeout) => {}
             Err(std_mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        // Also when messages keep coming.
+        let now = Instant::now();
+        if adopt_until.is_some_and(|at| at <= now) {
+            adopt_until = end_adoption(&mut fib, "waited long enough");
+        }
+        if next_sweep.is_some_and(|at| at <= now) || resolve_at.is_some_and(|at| at <= now) {
+            next_sweep = None;
+            resolve_at = None;
+            fib.refresh();
         }
         // Blocks only while the RIB's queue is full; the RIB never waits
         // for us, so this always ends. Reachability first: the RIB decides
