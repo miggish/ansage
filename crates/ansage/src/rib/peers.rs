@@ -166,7 +166,8 @@ impl Rib {
     }
 
     /// RFC 4724 §4.2: the session is back. Stale routes of families the peer
-    /// no longer keeps (no Graceful Restart, or the F bit clear) go at once;
+    /// no longer keeps (no Graceful Restart, the F bit clear, or the family not
+    /// negotiated) go at once;
     /// the rest wait for its End-of-RIB, at most [`STALE_PATH_TIME`].
     fn stale_after_up(&mut self, peer: SourceId, now: Instant) {
         let Some(stale) = self.stale.get_mut(&peer) else {
@@ -175,7 +176,9 @@ impl Rib {
         stale.deadline = now + STALE_PATH_TIME;
         let gr = self.peers[&peer].up.info.graceful_restart.clone();
         for afi in [Afi::IPV4, Afi::IPV6] {
-            let kept = gr.as_ref().is_some_and(|gr| {
+            // Without the family in this session nothing could refresh them.
+            let negotiated = self.peers[&peer].negotiated(afi);
+            let kept = gr.as_ref().filter(|_| negotiated).is_some_and(|gr| {
                 gr.families
                     .iter()
                     .any(|f| f.afi == afi && f.safi == Safi::UNICAST && f.forwarding)

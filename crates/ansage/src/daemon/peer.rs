@@ -93,9 +93,8 @@ impl Daemon {
         *self.handles.write().expect("never poisoned") = handles;
     }
 
-    /// Removes a stopped neighbor from the listener and forgets its RIB
-    /// settings.
-    pub(super) async fn forget(&self, peer: &Peer) {
+    /// Removes a neighbor that stops from the listener.
+    pub(super) fn unlisten(&self, peer: &Peer) {
         let address = peer.neighbor.address;
         let entry = self
             .listen_neighbors
@@ -107,10 +106,17 @@ impl Daemon {
         {
             warn!(%err, %address, "cannot remove the neighbor from the listener");
         }
+    }
+
+    /// Waits for a neighbor that stops, then removes its settings and routes
+    /// from the RIB: only now has its task sent its last message.
+    pub(super) async fn forget(&self, peer: Peer) {
+        let id = peer.id;
+        peer.join().await;
         let _ = self
             .rib
             .send(RibMsg::PeerSettings {
-                peer: peer.id,
+                peer: id,
                 settings: None,
             })
             .await;

@@ -244,6 +244,8 @@ impl Rib {
                         self.config.peers.insert(peer, settings);
                     }
                     None => {
+                        // Usually down by now, unless its task was aborted.
+                        self.peer_down(peer, None, Instant::now());
                         self.remove_stale(peer, "neighbor removed");
                         self.config.peers.remove(&peer);
                     }

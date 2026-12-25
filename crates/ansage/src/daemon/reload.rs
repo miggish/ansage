@@ -128,9 +128,11 @@ impl Daemon {
                 remaining.push(peer);
             }
         }
+        for peer in &stopping {
+            self.unlisten(peer);
+        }
         for peer in stopping {
-            self.forget(&peer).await;
-            peer.join().await;
+            self.forget(peer).await;
         }
 
         self.config = new;

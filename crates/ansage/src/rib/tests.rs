@@ -2880,6 +2880,43 @@ fn a_route_too_long_for_a_neighbor_does_not_stop_withdrawals() {
 }
 
 #[test]
+fn a_removed_neighbor_does_not_come_back_with_its_last_messages() {
+    let (mut rib, _rx) = rib_with_gr_peer();
+    let sets = rib.pool.len();
+    let settings = None;
+    let down = RibMsg::Down {
+        peer: 1,
+        retain: retain(120, &[Afi::IPV4, Afi::IPV6]),
+    };
+    run(
+        &mut rib,
+        vec![RibMsg::PeerSettings { peer: 1, settings }, down],
+    );
+    assert!(rib.stale.is_empty());
+    assert!(rib.v4.prefixes_of(1).is_empty() && rib.v6.prefixes_of(1).is_empty());
+    assert!(rib.pool.len() < sets);
+}
+
+#[test]
+fn stale_routes_of_a_family_no_longer_negotiated_go() {
+    for (family, left) in [(Afi::IPV4, [2, 0]), (Afi::IPV6, [0, 1])] {
+        let (mut rib, _rx) = rib_with_gr_peer();
+        let (mut again, _rx) = up_gr(1, true);
+        if let RibMsg::Up(up) = &mut again {
+            up.info.families = vec![(family, Safi::UNICAST)];
+        }
+        let down = RibMsg::Down {
+            peer: 1,
+            retain: retain(120, &[Afi::IPV4, Afi::IPV6]),
+        };
+        run(&mut rib, vec![down, again]);
+        assert_eq!(rib.peers[&1].received, left);
+        let kept = [rib.v4.prefixes_of(1).len(), rib.v6.prefixes_of(1).len()];
+        assert_eq!(kept, left.map(|n| n as usize));
+    }
+}
+
+#[test]
 fn stale_routes_go_with_the_neighbor_or_its_import() {
     for remove in [true, false] {
         let (mut rib, _rx) = rib_with_gr_peer();
