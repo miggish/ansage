@@ -149,6 +149,8 @@ pub struct Fib<K> {
     /// prefixes not taken over yet.
     adopted_ids: HashSet<u32>,
     adopted: HashSet<Prefix>,
+    /// The table they are in: a reload can change the one in the settings.
+    adopted_table: u32,
     /// Prefixes the table has a connected, boot or static route for.
     local: HashSet<Prefix>,
     log: Log,
@@ -170,6 +172,7 @@ impl<K: Kernel> Fib<K> {
             reports: Vec::new(),
             adopted_ids: HashSet::new(),
             adopted: HashSet::new(),
+            adopted_table: settings.table,
             local: HashSet::new(),
             log: Log::new(0, 0),
         }
@@ -231,6 +234,7 @@ impl<K: Kernel> Fib<K> {
             .map(|nh| nh.id)
             .filter(|id| NEXTHOP_IDS.contains(id))
             .collect();
+        self.adopted_table = self.settings.table;
         let routes = self.adopted_routes(&ids)?;
         if let Some(&last) = ids.iter().max() {
             self.next_id = last.saturating_add(1).min(PROBE_ID - 1);
@@ -281,7 +285,7 @@ impl<K: Kernel> Fib<K> {
 
     /// The prefixes the kernel routes through the nexthop objects `ids`.
     fn adopted_routes(&mut self, ids: &HashSet<u32>) -> io::Result<HashSet<Prefix>> {
-        let routes = self.kernel.routes(self.settings.table, RTPROT_BGP)?;
+        let routes = self.kernel.routes(self.adopted_table, RTPROT_BGP)?;
         Ok(routes
             .into_iter()
             .filter(|r| r.nh_id.is_some_and(|id| ids.contains(&id)))

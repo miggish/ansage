@@ -525,6 +525,25 @@ fn adopted_routes_that_cannot_be_deleted_are_tried_again() {
 }
 
 #[test]
+fn adopted_routes_are_found_again_after_a_table_change() {
+    let mut old = fib();
+    old.update(&[(p("203.0.113.0/24"), Some(a("10.0.0.2")))]);
+    let mut kernel = std::mem::take(old.kernel());
+    kernel.keep = kernel.nexthops.keys().copied().collect();
+    let mut fib = Fib::new(kernel, SETTINGS);
+    fib.adopt().unwrap();
+    fib.set_settings(Settings {
+        table: 100,
+        ..SETTINGS
+    });
+    assert_eq!(fib.end_adoption(), 0, "still in the old table");
+    assert!(fib.adopting());
+    fib.kernel().keep.clear();
+    assert_eq!(fib.end_adoption(), 1);
+    assert!(fib.kernel().routes.is_empty());
+}
+
+#[test]
 fn connected_and_static_routes_are_not_shadowed() {
     let mut fib = fib();
     fib.refresh(); // reads the kernel's own routes
