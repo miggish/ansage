@@ -96,4 +96,6 @@ that reconnect a neighbor.
 - [`ansage doctor`](/docs/reference/cli#ansage-doctor---json) lists what can explain missing routes, each with a command to run next.
 - [`ansage report`](/docs/reference/cli#ansage-report---anonymize---json) writes a diagnostic report without passwords. `--anonymize` also replaces addresses, AS numbers and names.
 
+v0.9.1 fixes `ansage upgrade --github`: if an upgrade failed after the output was closed, for example with `| head`, the previous version was not put back.
+
 Since v0.8.0, [`ansage history`](/docs/reference/cli#events) shows what happened to a route and why.
