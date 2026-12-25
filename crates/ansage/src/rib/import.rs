@@ -272,6 +272,7 @@ impl Rib {
             Ok(id) => self.announce(peer, id, prefixes),
             Err(err) => {
                 warn!(peer, %err, routes = prefixes.len(), "cannot store routes");
+                self.too_long.insert(peer);
                 for &prefix in prefixes {
                     self.reject(peer, prefix, TOO_LONG, None, None);
                 }

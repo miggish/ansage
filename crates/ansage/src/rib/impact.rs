@@ -60,6 +60,8 @@ pub struct Target {
     /// The new value if it changes. Which next hops the kernel then reaches
     /// is only known after the reload.
     pub resolve_via_default: Option<bool>,
+    /// ansage's routes move to another kernel table.
+    pub table_changes: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -85,6 +87,9 @@ pub struct TargetNeighbor {
     pub next_hop_ipv4: Option<Ipv4Addr>,
     pub next_hop_ipv6: Option<Ipv6Addr>,
     pub next_hop_ipv6_link_local: Option<Ipv6Addr>,
+    /// The running session found its link-local next hop itself (if any), and
+    /// the next one will too.
+    pub finds_link_local: bool,
     pub extended_next_hop: bool,
 }
 
@@ -363,23 +368,22 @@ impl Rib {
         // Our address on a session that is down has the neighbor's family.
         let local = state.map_or(target.address.ip(), |s| s.up.local_addr);
         let (v4, v6) = peer::next_hops(target.next_hop_ipv4, target.next_hop_ipv6, local);
+        let link_local = target.next_hop_ipv6_link_local.or_else(|| {
+            let found = state.filter(|_| target.finds_link_local && v6.is_some())?;
+            found.up.next_hop_ipv6_link_local
+        });
         let hypothetical = SessionView {
             negotiated: state.map_or(SessionView::assumed(ibgp), |s| Negotiated {
                 ibgp,
                 ..s.up.info.negotiated
             }),
             families: state.map_or([true; 2], |s| SessionView::of(s).families),
-            next_hops: SessionView::next_hops(
-                v4,
-                v6,
-                target.next_hop_ipv6_link_local,
-                target.extended_next_hop,
-            ),
+            next_hops: SessionView::next_hops(v4, v6, link_local, target.extended_next_hop),
         };
         let (session, next_hop_changed) = match state {
             Some(state) if target.change == Restarted => {
-                let v6_changed = state.up.next_hop_ipv6 != v6
-                    || state.up.next_hop_ipv6_link_local != target.next_hop_ipv6_link_local;
+                let v6_changed =
+                    state.up.next_hop_ipv6 != v6 || state.up.next_hop_ipv6_link_local != link_local;
                 let v4_changed = state.up.next_hop_ipv4 != v4 || (v4.is_none() && v6_changed);
                 (hypothetical, [v4_changed, v6_changed])
             }
@@ -415,7 +419,7 @@ impl Rib {
                 };
                 // The new settings may let a session come up that could not.
                 let more = if target.change == Restarted && state.is_none()
-                    || old.import != new.import && state.is_some_and(|s| s.offered.too_long)
+                    || old.import != new.import && self.too_long.contains(&target.peer)
                 {
                     any()
                 } else {
@@ -595,18 +599,26 @@ impl Rib {
             unknown.clear();
         }
 
-        // Next hops that `resolve_via_default` may turn (un)reachable: the
-        // best route may stop being usable, or another one become the best.
-        let turns = |route: Route| match run.target.resolve_via_default {
-            Some(on) => route.source != LOCAL && self.next_hop_unreachable(route) == on,
-            None => false,
+        // Next hops that new kernel settings may turn (un)reachable: the best
+        // route may stop being usable, or another one become the best. With
+        // another table, that can happen where one of our routes covers the
+        // next hop.
+        let covered = |route: Route| {
+            let hop = self.pool.gateway(route.attrs, None);
+            hop.is_some_and(|hop| self.longest_match(hop.addr).is_some())
+        };
+        let turns = |route: Route| {
+            let unreachable = self.next_hop_unreachable(route);
+            route.source != LOCAL
+                && (run.target.resolve_via_default == Some(unreachable)
+                    || run.target.table_changes && (unreachable || covered(route)))
         };
         let unresolved = self.fib.is_some()
             && !local(best)
-            && match run.target.resolve_via_default {
-                Some(true) => after.iter().any(|&r| turns(r)),
-                _ => best.is_some_and(turns),
-            };
+            && (best.is_some_and(turns)
+                || after
+                    .iter()
+                    .any(|&r| self.next_hop_unreachable(r) && turns(r)));
 
         let mut own = (local(before) || local(best)).then(|| OwnImpact {
             prefix: prefix.to_string(),

@@ -10,7 +10,6 @@ use super::{
     PeerState, Rib,
     export::{Neighbors, SessionView},
     family_index,
-    pool::TOO_LONG,
     table::SourceId,
 };
 use crate::policy::{self, Export, Import, compare::possible};
@@ -26,9 +25,6 @@ pub(super) struct Offered {
     pub(super) accepted: u64,
     rejected: u64,
     last_reason: Option<&'static str>,
-    /// A route was only rejected for its length: another filter that adds
-    /// less can let it in.
-    pub(super) too_long: bool,
     end_of_rib: [bool; 2],
 }
 
@@ -39,7 +35,6 @@ impl Offered {
             accepted: 0,
             rejected: 0,
             last_reason: None,
-            too_long: false,
             end_of_rib: [false; 2],
         }
     }
@@ -47,7 +42,6 @@ impl Offered {
     pub(super) fn reject(&mut self, reason: &'static str) {
         self.rejected += 1;
         self.last_reason = Some(reason);
-        self.too_long |= reason == TOO_LONG;
     }
 
     pub(super) fn end_of_rib(&mut self, afi: Afi) {

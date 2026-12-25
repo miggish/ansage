@@ -159,6 +159,7 @@ fn neighbor(peer: SourceId, change: NeighborChange, settings: PeerSettings) -> T
         next_hop_ipv4: None,
         next_hop_ipv6: Some("2001:db8::1".parse().unwrap()),
         next_hop_ipv6_link_local: None,
+        finds_link_local: true,
         extended_next_hop: false,
     }
 }
@@ -171,6 +172,7 @@ fn target(neighbors: Vec<TargetNeighbor>) -> Target {
         managed: Vec::new(),
         install_families: [true, true],
         resolve_via_default: None,
+        table_changes: false,
     }
 }
 
@@ -327,9 +329,15 @@ fn a_filter_that_adds_less_could_let_in_a_route_that_was_too_long() {
     let most: Vec<u32> = (1..=16_383).collect();
     for (communities, more) in [(&[1][..], false), (&most, true)] {
         route(&mut rib, 1, p("198.51.100.0/24"), &[64501], communities);
-        let to = target(vec![neighbor(1, NeighborChange::Updated, plain.clone())]);
-        let impact = preview(&mut rib, to);
+        let to = || target(vec![neighbor(1, NeighborChange::Updated, plain.clone())]);
+        let impact = preview(&mut rib, to());
         assert_eq!(impact.neighbors[0].receives.may_send_more, more);
+        // Also while the session is down.
+        let retain = None;
+        send(&mut rib, RibMsg::Down { peer: 1, retain });
+        let impact = preview(&mut rib, to());
+        assert_eq!(impact.neighbors[0].receives.may_send_more, more);
+        up(&mut rib, 1, true);
     }
 }
 
@@ -370,6 +378,65 @@ fn a_changed_resolve_via_default_leaves_learned_routes_open() {
         let info = format!("{value:?}, reachable: {reachable}");
         assert_eq!(uncertain, [0, open, 0], "{info}");
         assert_eq!(impact.kernel.unwrap().uncertain, open, "{info}");
+    }
+}
+
+#[test]
+fn a_new_kernel_table_leaves_some_learned_routes_open() {
+    let peers = [
+        (1, settings(1, CUSTOMER, Import::All, Export::Own)),
+        (2, settings(2, PROVIDER, Import::None, all())),
+    ];
+    for (covering, reachable, open) in [(false, true, 0), (false, false, 1), (true, true, 1)] {
+        let mut rib = rib(&peers, &[]);
+        rib.attach_fib(std::sync::mpsc::channel().0);
+        up(&mut rib, 1, true);
+        up(&mut rib, 2, true);
+        route(&mut rib, 1, p("198.51.100.0/24"), &[64501], &[]);
+        let best = rib.routes(p("198.51.100.0/24"))[0];
+        let hop = rib.pool.gateway(best.attrs, None).unwrap();
+        send(&mut rib, RibMsg::NextHops(vec![(hop, reachable)]));
+        if covering {
+            // Our own prefix covers the next hop: its export is certain.
+            let prefixes = vec![p("127.0.0.0/8")];
+            let (reply, _rx) = oneshot::channel();
+            let cause = Source::Startup.into();
+            send(
+                &mut rib,
+                RibMsg::Own {
+                    announce: true,
+                    ttl: None,
+                    prefixes,
+                    cause,
+                    reply,
+                },
+            );
+        }
+        let mut to = target(
+            peers
+                .iter()
+                .map(|(peer, s)| neighbor(*peer, NeighborChange::None, s.clone()))
+                .collect(),
+        );
+        to.table_changes = true;
+        let impact = preview(&mut rib, to);
+        assert_eq!(impact.neighbors[1].sends.uncertain, open);
+        assert_eq!(impact.kernel.unwrap().uncertain, open);
+    }
+}
+
+#[test]
+fn a_restart_keeps_the_link_local_next_hop_the_session_found() {
+    let peers = [(1, settings(1, PROVIDER, Import::None, Export::Own))];
+    let mut rib = rib(&peers, &["2001:db8:1::/48"]);
+    up(&mut rib, 1, true);
+    let link_local = Some("fe80::1".parse().unwrap());
+    rib.peers.get_mut(&1).unwrap().up.next_hop_ipv6_link_local = link_local;
+    for (finds, changed) in [(true, 0), (false, 1)] {
+        let mut one = neighbor(1, NeighborChange::Restarted, peers[0].1.clone());
+        one.finds_link_local = finds;
+        let impact = preview(&mut rib, target(vec![one]));
+        assert_eq!(impact.neighbors[0].sends.changed.count, changed);
     }
 }
 

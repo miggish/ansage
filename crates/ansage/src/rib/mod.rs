@@ -167,6 +167,9 @@ pub struct Rib {
     log: Log,
     /// Next hops the kernel cannot reach, as the FIB task reported them.
     unreachable: HashSet<Gateway>,
+    /// Neighbors that sent a route whose attributes were too long to store,
+    /// at any time: a filter that adds less can let it in.
+    too_long: HashSet<SourceId>,
     /// Every prefix that was one of our own or health-managed since the
     /// start: never installed, also before activation or after a withdraw (a
     /// withdrawn anycast prefix must not be routed to another site).
@@ -195,6 +198,7 @@ impl Rib {
             fib: None,
             log: Log::new(0, 0),
             unreachable: HashSet::new(),
+            too_long: HashSet::new(),
             protected: HashSet::new(),
             changes: impact::ChangedMeanwhile::default(),
         };

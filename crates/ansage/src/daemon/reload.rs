@@ -50,6 +50,10 @@ impl Daemon {
             next_hop_ipv4: n.next_hop_ipv4,
             next_hop_ipv6: n.next_hop_ipv6,
             next_hop_ipv6_link_local: n.next_hop_ipv6_link_local,
+            finds_link_local: self
+                .peers
+                .iter()
+                .any(|p| p.id == peer && p.neighbor.next_hop_ipv6_link_local.is_none()),
             extended_next_hop: n.extended_next_hop,
         };
         let mut neighbors = Vec::new();
@@ -94,6 +98,10 @@ impl Daemon {
                 (Some(old), Some(new)) => Some(new.resolve_via_default)
                     .filter(|via_default| *via_default != old.resolve_via_default),
                 _ => None,
+            },
+            table_changes: match (&self.config.kernel, &new.kernel) {
+                (Some(old), Some(new)) => old.table != new.table,
+                _ => false,
             },
         }
     }
