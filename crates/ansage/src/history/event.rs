@@ -283,6 +283,9 @@ pub struct EventJson {
     /// Its address, like `source` of a route.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub neighbor: Option<String>,
+    /// Several neighbors can have the same address with different ports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub neighbor_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub neighbor_id: Option<SourceId>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -304,9 +307,13 @@ pub struct EventJson {
     /// "local" for our own prefixes, else the neighbor's address.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_port: Option<u16>,
     /// Best route: where it comes from now; missing when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kernel: Option<KernelState>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -332,6 +339,7 @@ impl EventJson {
                 .get(&id)
                 .map_or_else(|| format!("peer {id}"), |a| a.ip().to_string())
         };
+        let port = |id: SourceId| names.get(&id).map(SocketAddr::port);
         let (state, action, reason) = match &event.data {
             Data::Neighbor { state, reason } => (Some(*state), None, reason.as_deref()),
             Data::Action { action, .. } => (None, Some(*action), None),
@@ -357,7 +365,7 @@ impl EventJson {
             _ => None,
         };
         let (from, to) = match event.data {
-            Data::Best { from, to, .. } => (from.map(name), to.map(name)),
+            Data::Best { from, to, .. } => (from, to),
             _ => (None, None),
         };
         let (kernel, next_hop) = match event.data {
@@ -372,6 +380,7 @@ impl EventJson {
             kind: event.data.kind(),
             prefix: event.prefix.map(|p| p.to_string()),
             neighbor: event.neighbor.map(name),
+            neighbor_port: event.neighbor.and_then(port),
             neighbor_id: event.neighbor,
             state,
             action,
@@ -379,8 +388,10 @@ impl EventJson {
             user: cause.and_then(|c| c.user).filter(|_| private),
             reason: reason.map(str::to_owned),
             rule,
-            from,
-            to,
+            from: from.map(name),
+            from_port: from.and_then(port),
+            to: to.map(name),
+            to_port: to.and_then(port),
             kernel,
             next_hop: next_hop
                 .or_else(|| attrs?.next_hop)

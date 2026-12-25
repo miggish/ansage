@@ -102,6 +102,13 @@ impl Run {
     }
 }
 
+fn address(ip: &str, port: Option<u16>) -> Address {
+    Address {
+        ip: ip.into(),
+        port,
+    }
+}
+
 fn short(v: &Value) -> String {
     if !v["started"].is_null() {
         return format!("start {}", v["started"]);
@@ -166,12 +173,12 @@ fn events_survive_a_restart() {
     assert_eq!((seen.len(), more), (7, false), "the start alone is no page");
     let (seen, _) = ask(&|q| {
         q.filter.neighbors = Some(Vec::new());
-        q.addresses = vec!["10.0.0.1".into()];
+        q.addresses = vec![address("10.0.0.1", None)];
     });
     assert_eq!(seen, ["start 1000", "neighbor -", "start 2000"]);
     let (seen, _) = ask(&|q| {
         q.filter.neighbors = Some(vec![1]);
-        q.addresses = vec!["10.0.0.2".into()];
+        q.addresses = vec![address("10.0.0.2", None)];
     });
     assert_eq!(seen, ["start 2000", "lost test"]);
     let (seen, _) =
@@ -183,6 +190,53 @@ fn events_survive_a_restart() {
     assert_eq!(seen.len(), 5, "without the starts: {seen:?}");
     let (seen, _) = ask(&|q| q.filter.until = Some(Timestamp(1500)));
     assert_eq!(seen, ["start 1000"]);
+}
+
+#[test]
+fn neighbors_on_one_address_are_told_apart_after_a_restart() {
+    let dir = Dir::new("ports");
+    let first = Run::new(&dir, SAVE, 1000, "10.0.0.1:179");
+    first.log.name(2, "10.0.0.1:1179".parse().unwrap());
+    let action = || Data::Action {
+        action: crate::control::proto::PeerAction::Reset,
+        cause: Source::Control.into(),
+    };
+    first.log.record(None, Some(2), action());
+    let best = Data::Best {
+        from: Some(1),
+        to: Some(2),
+        attrs: None,
+    };
+    let prefix = "192.0.2.0/24".parse().unwrap();
+    first.log.record(Some(prefix), None, best);
+    first.disk.stop();
+
+    let second = Run::new(&dir, SAVE, 2000, "10.0.0.2:179");
+    let ask = |run: &Run, port| {
+        let mut query = run.query();
+        query.filter.neighbors = Some(Vec::new());
+        query.addresses = vec![address("10.0.0.1", port)];
+        run.ask(&query).0.iter().map(short).collect::<Vec<_>>()
+    };
+    let both = ["start 1000", "neighbor -", "best -", "start 2000"];
+    assert_eq!(
+        ask(&second, Some(179)),
+        ["start 1000", "best -", "start 2000"]
+    );
+    assert_eq!(ask(&second, Some(1179)), both);
+    assert_eq!(ask(&second, None), both);
+    second.disk.stop();
+
+    // Files of 0.9.1 and older do not say which one it was.
+    let file = &dir.files()[0];
+    let text = fs::read_to_string(file).unwrap();
+    let old = text.replace(",\"neighbor_port\":1179", "");
+    assert_ne!(old, text);
+    fs::write(file, old).unwrap();
+    let third = Run::new(&dir, SAVE, 3000, "10.0.0.2:179");
+    // The second run saved nothing.
+    let any = ["start 1000", "neighbor -", "best -", "start 3000"];
+    assert_eq!(ask(&third, Some(179)), any);
 }
 
 #[test]

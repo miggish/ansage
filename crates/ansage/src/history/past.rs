@@ -87,12 +87,20 @@ fn flag(text: &str, flag: char) -> (&str, bool) {
     }
 }
 
+/// A neighbor in saved events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    pub ip: String,
+    /// None: any.
+    pub port: Option<u16>,
+}
+
 pub struct Query {
     pub filter: Filter,
     /// Only what is older.
     pub before: Option<Before>,
     /// The addresses of `filter.neighbors`: earlier runs had other IDs.
-    pub addresses: Vec<String>,
+    pub addresses: Vec<Address>,
     /// At most this many of the newest events.
     pub limit: usize,
     /// See [`super::EventJson::new`].
@@ -463,11 +471,14 @@ struct Line<'a> {
     prefix: Option<Cow<'a, str>>,
     #[serde(borrow)]
     neighbor: Option<Cow<'a, str>>,
+    neighbor_port: Option<u16>,
     neighbor_id: Option<SourceId>,
     #[serde(borrow)]
     from: Option<Cow<'a, str>>,
+    from_port: Option<u16>,
     #[serde(borrow)]
     to: Option<Cow<'a, str>>,
+    to_port: Option<u16>,
 }
 
 struct Part {
@@ -636,15 +647,18 @@ impl Query {
     fn wants_line(&self, line: &Line, at: u64, kind: Kind, current: bool) -> bool {
         let filter = &self.filter;
         let neighbor = |ids: &[SourceId]| {
-            let named = |name: &Option<Cow<str>>| {
+            // Files of 0.9.1 and older have no ports: any may be meant.
+            let named = |name: &Option<Cow<str>>, port: Option<u16>| {
+                let matches =
+                    |a: &Address, n| a.ip == n && a.port.zip(port).is_none_or(|(a, b)| a == b);
                 name.as_ref()
-                    .is_some_and(|n| self.addresses.iter().any(|a| a == n))
+                    .is_some_and(|n| self.addresses.iter().any(|a| matches(a, &**n)))
             };
             let own = match line.neighbor_id {
                 Some(id) if current => ids.contains(&id),
-                _ => named(&line.neighbor),
+                _ => named(&line.neighbor, line.neighbor_port),
             };
-            own || named(&line.from) || named(&line.to)
+            own || named(&line.from, line.from_port) || named(&line.to, line.to_port)
         };
         let prefix = || line.prefix.as_ref()?.parse().ok();
         self.wants_time(at)

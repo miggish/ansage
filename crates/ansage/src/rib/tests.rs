@@ -2516,15 +2516,15 @@ fn events_trace_a_failover_to_the_other_neighbor() {
         assert_eq!(
             seen,
             [
-                json!({"type": "learned", "prefix": prefix, "neighbor": "10.0.0.1",
+                json!({"type": "learned", "prefix": prefix, "neighbor": "10.0.0.1", "neighbor_port": 179,
                     "as_path": path(&[64501]), "next_hop": via}),
-                json!({"type": "best", "prefix": prefix, "to": "10.0.0.1",
+                json!({"type": "best", "prefix": prefix, "to": "10.0.0.1", "to_port": 179,
                     "as_path": path(&[64501]), "next_hop": via}),
-                json!({"type": "learned", "prefix": prefix, "neighbor": "10.0.0.2",
+                json!({"type": "learned", "prefix": prefix, "neighbor": "10.0.0.2", "neighbor_port": 179,
                     "as_path": path(&[64502, 3356]), "next_hop": via}),
-                json!({"type": "lost", "prefix": prefix, "neighbor": "10.0.0.1",
+                json!({"type": "lost", "prefix": prefix, "neighbor": "10.0.0.1", "neighbor_port": 179,
                     "reason": "session down"}),
-                json!({"type": "best", "prefix": prefix, "from": "10.0.0.1", "to": "10.0.0.2",
+                json!({"type": "best", "prefix": prefix, "from": "10.0.0.1", "from_port": 179, "to": "10.0.0.2", "to_port": 179,
                     "as_path": path(&[64502, 3356]), "next_hop": via}),
             ]
         );
