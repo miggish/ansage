@@ -231,13 +231,7 @@ impl<K: Kernel> Fib<K> {
             .map(|nh| nh.id)
             .filter(|id| NEXTHOP_IDS.contains(id))
             .collect();
-        let routes: HashSet<Prefix> = self
-            .kernel
-            .routes(self.settings.table, RTPROT_BGP)?
-            .into_iter()
-            .filter(|r| r.nh_id.is_some_and(|id| ids.contains(&id)))
-            .map(|r| r.dst)
-            .collect();
+        let routes = self.adopted_routes(&ids)?;
         if let Some(&last) = ids.iter().max() {
             self.next_id = last.saturating_add(1).min(PROBE_ID - 1);
         }
@@ -247,30 +241,52 @@ impl<K: Kernel> Fib<K> {
         Ok(found)
     }
 
-    #[cfg(test)]
-    /// Adopted routes are waiting to be taken over.
+    /// Something of an earlier run is left: not taken over, or not deleted.
     pub fn adopting(&self) -> bool {
         !self.adopted_ids.is_empty()
     }
 
     /// Deletes the earlier run's nexthop objects, and with them its routes
-    /// that were not taken over. Returns how many routes those were.
+    /// that were not taken over. Returns how many routes those were. What
+    /// cannot be deleted stays adopted ([`Fib::adopting`]) for another call.
     pub fn end_adoption(&mut self) -> usize {
         let ids: Vec<u32> = self.adopted_ids.drain().collect();
         let ops: Vec<Op> = ids.iter().map(|&id| Op::DeleteNexthop(id)).collect();
-        for (result, id) in self.kernel.apply(&ops).into_iter().zip(&ids) {
+        for (result, id) in self.kernel.apply(&ops).into_iter().zip(ids) {
             if let Err(err) = result
                 && !err.is_not_found()
             {
                 warn!(id, %err, "cannot delete a nexthop object of the earlier run");
+                self.adopted_ids.insert(id);
             }
         }
-        let left = std::mem::take(&mut self.adopted);
-        for &prefix in &left {
+        let mut gone = std::mem::take(&mut self.adopted);
+        if self.adopting() {
+            match self.adopted_routes(&self.adopted_ids.clone()) {
+                Ok(left) => {
+                    self.adopted = gone.extract_if(|p| left.contains(p)).collect();
+                }
+                Err(err) => {
+                    warn!(%err, "cannot read what is left of the earlier run");
+                    self.adopted = std::mem::take(&mut gone);
+                }
+            }
+        }
+        for &prefix in &gone {
             let reason = "installed before the restart, not sent again";
             self.record(prefix, KernelState::Removed, None, Some(reason.into()));
         }
-        left.len()
+        gone.len()
+    }
+
+    /// The prefixes the kernel routes through the nexthop objects `ids`.
+    fn adopted_routes(&mut self, ids: &HashSet<u32>) -> io::Result<HashSet<Prefix>> {
+        let routes = self.kernel.routes(self.settings.table, RTPROT_BGP)?;
+        Ok(routes
+            .into_iter()
+            .filter(|r| r.nh_id.is_some_and(|id| ids.contains(&id)))
+            .map(|r| r.dst)
+            .collect())
     }
 
     #[cfg(test)]

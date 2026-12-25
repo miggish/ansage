@@ -39,6 +39,8 @@ struct Fake {
     routes: BTreeMap<(Prefix, u32, u32), u32>,
     /// Route changes for these prefixes fail with EINVAL.
     refuse: HashSet<Prefix>,
+    /// Deleting these nexthop objects fails with EBUSY.
+    keep: HashSet<u32>,
     /// Every apply() call.
     calls: Vec<Vec<Op>>,
     foreign_nexthop: Option<u32>,
@@ -93,6 +95,9 @@ impl Fake {
                 self.nexthops.insert(nh.id, nh.clone());
             }
             Op::DeleteNexthop(id) => {
+                if self.keep.contains(id) {
+                    return Err(kernel_error(libc::EBUSY, "busy"));
+                }
                 self.nexthops
                     .remove(id)
                     .ok_or_else(|| kernel_error(libc::ENOENT, "Nexthop id does not exist"))?;
@@ -489,6 +494,34 @@ fn adopted_routes_keep_forwarding_until_taken_over() {
         k.nexthops.keys().copied().collect::<Vec<_>>(),
         [0xBA00_0002]
     );
+}
+
+#[test]
+fn adopted_routes_that_cannot_be_deleted_are_tried_again() {
+    let mut old = fib();
+    old.update(&[
+        (p("198.51.100.0/24"), Some(a("10.0.0.2"))),
+        (p("203.0.113.0/24"), Some(a("10.0.0.2"))),
+        (p("192.0.2.0/24"), Some(a("10.0.0.3"))),
+    ]);
+    let mut kernel = std::mem::take(old.kernel());
+    let busy = kernel.routes[&(p("203.0.113.0/24"), RT_TABLE_MAIN, 20)];
+    kernel.keep.insert(busy);
+    let mut fib = Fib::new(kernel, SETTINGS);
+    fib.adopt().unwrap();
+
+    assert_eq!(fib.end_adoption(), 1, "only the route of the other object");
+    assert!(fib.adopting());
+    assert_eq!(fib.kernel().routes.len(), 2);
+    // The RIB can still take over or delete what is left.
+    fib.update(&[(p("198.51.100.0/24"), None::<IpAddr>)]);
+    assert_eq!(fib.kernel().routes.len(), 1);
+
+    fib.kernel().keep.clear();
+    assert_eq!(fib.end_adoption(), 1);
+    assert!(!fib.adopting());
+    let k = fib.kernel();
+    assert!(k.routes.is_empty() && k.nexthops.is_empty());
 }
 
 #[test]
