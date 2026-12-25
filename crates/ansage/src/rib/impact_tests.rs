@@ -170,6 +170,7 @@ fn target(neighbors: Vec<TargetNeighbor>) -> Target {
         withdraw: Vec::new(),
         managed: Vec::new(),
         install_families: [true, true],
+        resolve_via_default: None,
     }
 }
 
@@ -311,6 +312,65 @@ fn a_looser_import_filter_only_could_send_more() {
     assert!(three.more_from.is_empty(), "exports none of the new ones");
     assert_eq!(kinds(&impact), ["unknown_routes"]);
     assert!(impact.warnings[0].text.contains("could receive them"));
+}
+
+#[test]
+fn a_filter_that_adds_less_could_let_in_a_route_that_was_too_long() {
+    let rule = |more: &str| Import::Filter(filter(&format!("[[rule]]\naction = 'accept'\n{more}")));
+    let old = rule("add_communities = ['64500:1']");
+    let peers = [(1, settings(1, CUSTOMER, old, Export::Own))];
+    let mut plain = peers[0].1.clone();
+    plain.import = rule("");
+    let mut rib = rib(&peers, &[]);
+    up(&mut rib, 1, true);
+    // The most communities an attribute holds: none can be added.
+    let most: Vec<u32> = (1..=16_383).collect();
+    for (communities, more) in [(&[1][..], false), (&most, true)] {
+        route(&mut rib, 1, p("198.51.100.0/24"), &[64501], communities);
+        let to = target(vec![neighbor(1, NeighborChange::Updated, plain.clone())]);
+        let impact = preview(&mut rib, to);
+        assert_eq!(impact.neighbors[0].receives.may_send_more, more);
+    }
+}
+
+#[test]
+fn a_changed_resolve_via_default_leaves_learned_routes_open() {
+    let peers = [
+        (1, settings(1, CUSTOMER, Import::All, Export::Own)),
+        (2, settings(2, PROVIDER, Import::None, all())),
+        (3, settings(3, PROVIDER, Import::None, Export::Own)),
+    ];
+    let prefix = p("198.51.100.0/24");
+    // Off: next hops that are reachable now can go. On: the others can come.
+    for (value, reachable, open) in [
+        (None, true, 0),
+        (Some(false), true, 1),
+        (Some(false), false, 0),
+        (Some(true), true, 0),
+        (Some(true), false, 1),
+    ] {
+        let mut rib = rib(&peers, &["192.0.2.0/24"]);
+        rib.attach_fib(std::sync::mpsc::channel().0);
+        for peer in 1..=3 {
+            up(&mut rib, peer, true);
+        }
+        route(&mut rib, 1, prefix, &[64501], &[]);
+        let best = rib.routes(prefix)[0];
+        let hop = rib.pool.gateway(best.attrs, None).unwrap();
+        send(&mut rib, RibMsg::NextHops(vec![(hop, reachable)]));
+        let mut to = target(
+            peers
+                .iter()
+                .map(|(peer, s)| neighbor(*peer, NeighborChange::None, s.clone()))
+                .collect(),
+        );
+        to.resolve_via_default = value;
+        let impact = preview(&mut rib, to);
+        let uncertain: Vec<usize> = impact.neighbors.iter().map(|n| n.sends.uncertain).collect();
+        let info = format!("{value:?}, reachable: {reachable}");
+        assert_eq!(uncertain, [0, open, 0], "{info}");
+        assert_eq!(impact.kernel.unwrap().uncertain, open, "{info}");
+    }
 }
 
 #[test]

@@ -90,6 +90,11 @@ impl Daemon {
                 .kernel
                 .as_ref()
                 .map_or([false; 2], Kernel::install_families),
+            resolve_via_default: match (&self.config.kernel, &new.kernel) {
+                (Some(old), Some(new)) => Some(new.resolve_via_default)
+                    .filter(|via_default| *via_default != old.resolve_via_default),
+                _ => None,
+            },
         }
     }
 

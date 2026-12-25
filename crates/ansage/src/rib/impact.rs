@@ -57,6 +57,9 @@ pub struct Target {
     pub withdraw: Vec<Prefix>,
     pub managed: Vec<Prefix>,
     pub install_families: [bool; 2],
+    /// The new value if it changes. Which next hops the kernel then reaches
+    /// is only known after the reload.
+    pub resolve_via_default: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -411,7 +414,9 @@ impl Rib {
                     Stored::Refiltered(old.import.clone(), new.import.clone())
                 };
                 // The new settings may let a session come up that could not.
-                let more = if target.change == Restarted && state.is_none() {
+                let more = if target.change == Restarted && state.is_none()
+                    || old.import != new.import && state.is_some_and(|s| s.offered.too_long)
+                {
                     any()
                 } else {
                     widened(&old.import, &new.import, source)
@@ -590,6 +595,19 @@ impl Rib {
             unknown.clear();
         }
 
+        // Next hops that `resolve_via_default` may turn (un)reachable: the
+        // best route may stop being usable, or another one become the best.
+        let turns = |route: Route| match run.target.resolve_via_default {
+            Some(on) => route.source != LOCAL && self.next_hop_unreachable(route) == on,
+            None => false,
+        };
+        let unresolved = self.fib.is_some()
+            && !local(best)
+            && match run.target.resolve_via_default {
+                Some(true) => after.iter().any(|&r| turns(r)),
+                _ => best.is_some_and(turns),
+            };
+
         let mut own = (local(before) || local(best)).then(|| OwnImpact {
             prefix: prefix.to_string(),
             announced_now: local(before),
@@ -625,11 +643,17 @@ impl Rib {
             // Does not depend on any route.
             let originated = default && n.settings.default_route;
             let steady = same && n.change == NeighborChange::None && !originated;
+            // Without looking at next hops, unlike `get`.
+            let could_get = |r: &Route| {
+                let from = plan.by_id.get(&r.source);
+                from.is_some_and(|&from| n.could_get(&plan.neighbors[from], Some(&prefix)))
+            };
             let uncertain = !originated
-                && !unknown.is_empty()
                 && n.settings.export.learned()
-                && (after.iter().any(|&r| get(Some(r)).is_some())
-                    || unknown.iter().any(|from| n.could_get(from, Some(&prefix))));
+                && (!unknown.is_empty()
+                    && (after.iter().any(|&r| get(Some(r)).is_some())
+                        || unknown.iter().any(|from| n.could_get(from, Some(&prefix))))
+                    || unresolved && (now.is_some() || after.iter().any(could_get)));
             let then = if uncertain {
                 None
             } else if steady {
@@ -671,7 +695,7 @@ impl Rib {
                 && !self.protected.contains(&prefix)
                 && !plan.protected.contains(&prefix);
             let uncertain = open
-                && !unknown.is_empty()
+                && (!unknown.is_empty() || unresolved)
                 && (unknown.iter().any(|n| n.settings.install)
                     || after.iter().any(|r| installs(r.source)));
             let hop = best
