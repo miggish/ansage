@@ -92,6 +92,7 @@ export interface EventJson {
     type: string;
     prefix?: string;
     neighbor?: string;
+    neighbor_port?: number;
     neighbor_id?: number;
     state?: string;
     action?: string;
@@ -100,7 +101,9 @@ export interface EventJson {
     reason?: string;
     rule?: number;
     from?: string;
+    from_port?: number;
     to?: string;
+    to_port?: number;
     kernel?: string;
     next_hop?: string;
     as_path?: Array<Segment>;
