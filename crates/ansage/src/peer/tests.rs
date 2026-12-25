@@ -171,6 +171,15 @@ async fn close_during_a_stuck_send_resets_at_once() {
     assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
 }
 
+#[tokio::test]
+async fn a_full_control_queue_is_reported() {
+    let (conn, _theirs) = connected(Duration::from_secs(5)).await;
+    // The writer has not run yet.
+    let queued = |_| conn.send_control(&Message::Keepalive, Negotiated::default());
+    assert!((0..CONTROL_QUEUE).all(queued));
+    assert!(!queued(0));
+}
+
 #[test]
 fn counts_messages_in_a_batch() {
     let neg = Negotiated::default();

@@ -396,9 +396,15 @@ pub async fn run(
                 }
                 Some(PeerMsg::RouteRefresh(families)) => {
                     if let Some(c) = &conn {
-                        for afi in families {
+                        let neg = fsm.negotiated();
+                        let queued = families.into_iter().all(|afi| {
                             let refresh = RouteRefresh { afi, subtype: 0, safi: Safi::UNICAST };
-                            c.send_control(&Message::RouteRefresh(refresh), fsm.negotiated());
+                            c.send_control(&Message::RouteRefresh(refresh), neg)
+                        });
+                        // Routes of the old import policy would stay.
+                        if !queued {
+                            error!("cannot ask for the routes again, restarting the session");
+                            fsm.handle(Event::Reset, Instant::now(), &mut actions);
                         }
                     }
                 }
