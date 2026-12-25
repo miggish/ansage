@@ -102,7 +102,7 @@ fn run(args: Args) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(err) => {
-                    errln!("ansage: {err}");
+                    errln!("ansage: {}", err.with_source());
                     ExitCode::FAILURE
                 }
             }
