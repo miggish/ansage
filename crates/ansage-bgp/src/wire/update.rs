@@ -67,6 +67,23 @@ impl Update {
         }
     }
 
+    /// Drops routes and withdrawals of other families than `families`.
+    pub(crate) fn keep_families(&mut self, families: &[(Afi, Safi)]) {
+        let had_mp = self.mp_reach.is_some() || self.mp_unreach.is_some();
+        self.mp_reach
+            .take_if(|m| !families.contains(&(m.afi, m.safi)));
+        self.mp_unreach
+            .take_if(|m| !families.contains(&(m.afi, m.safi)));
+        if !families.contains(&(Afi::IPV4, Safi::UNICAST)) {
+            self.withdrawn.clear();
+            self.nlri.clear();
+        }
+        // Without its MP attribute it would look like one for IPv4.
+        if had_mp && self.mp_reach.is_none() && self.mp_unreach.is_none() {
+            self.emptied = true;
+        }
+    }
+
     pub fn attr(&self, code: u8) -> Option<&PathAttr> {
         self.attrs.iter().find(|a| a.type_code() == code)
     }
