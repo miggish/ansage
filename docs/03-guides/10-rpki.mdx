@@ -79,8 +79,8 @@ rpki = "reject-invalid"
 ```
 
 Review `ansage reload --impact` before applying the change. Switching
-this setting reconnects the neighbor. Invalid routes are rejected before
-import rules run. Valid and `not-found` routes continue to import. To
+this setting reconnects the neighbor. Ansage rejects invalid routes before
+evaluating import rules. Valid and `not-found` routes continue to import. To
 handle exceptions or change preferences, use an
 [import filter](/docs/guides/transit#rules) instead. Put local exceptions
 such as SLURM in the cache software.
