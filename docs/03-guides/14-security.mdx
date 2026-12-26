@@ -28,6 +28,21 @@ Packets with a lower TTL are dropped.
 
 The router needs the same key and GTSM setting, see [Router configs](/docs/guides/router-config#tcp-md5-and-gtsm).
 
+## RTR cache connections
+
+Ansage trusts the records it receives over plain TCP. Anyone who can
+alter that traffic can change which routes pass your import or export
+policy. The BGP password and TTL settings above do not protect RTR.
+Run the cache on loopback or use a trusted, isolated network. Restrict
+access to the RTR port to the routers that need it. Ansage does not
+negotiate SSH or TLS for RTR.
+
+Monitor both cache synchronization and data availability. If an attacker
+blocks access long enough for data to expire, `reject-invalid` lets the
+resulting `not-found` routes continue to import. See
+[Origin validation](/docs/guides/rpki) and
+[RFC 8210 section 9](https://www.rfc-editor.org/rfc/rfc8210#section-9).
+
 ## Local access
 
 - **Control socket** (`control_socket`, default `/run/ansage/ansage.sock`, empty: off): members

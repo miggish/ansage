@@ -12,6 +12,7 @@ bytes = "1.12"
 libfuzzer-sys = "0.4"
 ansage-bgp = { path = "../../crates/ansage-bgp" }
 ansage-netlink = { path = "../../crates/ansage-netlink" }
+ansage-rtr = { path = "../../crates/ansage-rtr" }
 
 # Keep the fuzz crate out of any parent workspace.
 [workspace]
@@ -27,6 +28,13 @@ bench = false
 [[bin]]
 name = "netlink"
 path = "fuzz_targets/netlink.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rtr"
+path = "fuzz_targets/rtr.rs"
 test = false
 doc = false
 bench = false

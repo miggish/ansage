@@ -51,6 +51,9 @@ full table:
 - Above the limit ansage closes the session with Cease / Maximum Number of Prefixes Reached
   (RFC 4486) and connects again after `max_prefix_restart` seconds (default 300).
 
+With [RPKI origin validation](/docs/guides/rpki), inputs kept for revalidation
+count toward these limits even when import policy rejects them.
+
 ## Routes ansage does not keep
 
 - Routes whose AS path contains our own AS (a loop).

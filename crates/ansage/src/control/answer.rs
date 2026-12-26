@@ -62,6 +62,7 @@ pub(super) async fn answer_user(
                 })
                 .collect();
             json(super::proto::Summary {
+                rpki: rib.rpki.clone(),
                 leases,
                 managed,
                 version: env!("CARGO_PKG_VERSION"),
@@ -229,6 +230,7 @@ pub(super) async fn answer_user(
                     routes.extend(page.routes);
                 }
                 return json(RibReply {
+                    rejected: vec![],
                     total: Some(total),
                     routes: to_json(routes),
                     kernel: None,
@@ -239,13 +241,17 @@ pub(super) async fn answer_user(
                 if family.is_some() || limit.is_some() {
                     return Err("give either prefix or family/limit".into());
                 }
+                let mut rejected = Vec::new();
                 let routes = match prefix.parse::<IpAddr>() {
                     Ok(addr) => ask(ctx, |reply| Query::Longest { addr, reply }).await?,
                     Err(_) => {
                         let prefix: Prefix = prefix
                             .parse()
                             .map_err(|err| format!("prefix {prefix:?}: {err}"))?;
-                        ask(ctx, |reply| Query::Prefix { prefix, reply }).await?
+                        let (routes, examples) =
+                            ask(ctx, |reply| Query::Prefix { prefix, reply }).await?;
+                        rejected = examples;
+                        routes
                     }
                 };
                 let kernel = match routes.first() {
@@ -261,6 +267,7 @@ pub(super) async fn answer_user(
                     _ => None,
                 };
                 return json(RibReply {
+                    rejected,
                     total: None,
                     routes: to_json(routes),
                     kernel,
@@ -276,6 +283,7 @@ pub(super) async fn answer_user(
                 routes.extend(page.routes);
             }
             json(RibReply {
+                rejected: vec![],
                 total: Some(total),
                 routes: to_json(routes),
                 kernel: None,

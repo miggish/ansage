@@ -12,6 +12,7 @@ repository = "https://github.com/miggish/ansage"
 [workspace.dependencies]
 ansage-bgp = { path = "crates/ansage-bgp" }
 ansage-netlink = { path = "crates/ansage-netlink" }
+ansage-rtr = { path = "crates/ansage-rtr" }
 
 bytes = "1.12"
 clap = { version = "4.6", features = ["derive"] }

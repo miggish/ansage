@@ -160,3 +160,75 @@ impl Table {
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn evidence(v: &Value) -> String {
+    let mut s = format!(
+        "RPKI {} origin AS{} ({} covering)",
+        text(&v["state"]),
+        text(&v["origin_asn"]),
+        text(&v["covering"])
+    );
+    for record in list(&v["vrps"]) {
+        let _ = write!(
+            s,
+            "  {} max {} AS{}",
+            text(&record["prefix"]),
+            text(&record["max_len"]),
+            text(&record["asn"])
+        );
+    }
+    s
+}
+fn examples(out: &mut String, label: &str, items: &Value) {
+    for e in list(items) {
+        let _ = write!(out, "{label} {}", text(&e["prefix"]));
+        if let Some(id) = e["neighbor_id"].as_u64() {
+            let _ = write!(out, " peer {id}");
+        }
+        let _ = writeln!(out, "  {}", evidence(&e["evidence"]));
+    }
+}
+fn rpki(out: &mut String, r: &Value) {
+    if r.is_null() {
+        return;
+    }
+    let state = if r["source"].is_null() {
+        "no data (not-found)"
+    } else if r["synced"] == true {
+        "synced"
+    } else {
+        "retained"
+    };
+    let _ = writeln!(
+        out,
+        "RPKI {state}  caches {}  source {}  serial {}  expires in {}s  VRPs {} IPv4, {} IPv6  rejected {}  invalid own {}{}",
+        list(&r["caches"])
+            .iter()
+            .map(text)
+            .collect::<Vec<_>>()
+            .join(", "),
+        text(&r["source"]),
+        text(&r["serial"]),
+        text(&r["expires_in_seconds"]),
+        text(&r["vrps_ipv4"]),
+        text(&r["vrps_ipv6"]),
+        text(&r["rejected"]),
+        text(&r["invalid_own"]),
+        if r["rechecking"] == true {
+            "  rechecking"
+        } else {
+            ""
+        }
+    );
+    if !r["retained_valid"].is_null() {
+        let _ = writeln!(
+            out,
+            "Retained inputs: {} valid, {} invalid, {} not-found",
+            text(&r["retained_valid"]),
+            text(&r["retained_invalid"]),
+            text(&r["retained_not_found"])
+        );
+    }
+    examples(out, "Invalid own", &r["own_examples"]);
+    examples(out, "Rejected", &r["examples"]);
+}

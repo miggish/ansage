@@ -8,7 +8,7 @@ use std::{
         mpsc as std_mpsc,
     },
     thread::JoinHandle,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use ansage_netlink::AF_INET;
@@ -102,6 +102,7 @@ pub fn start(
     settings: Settings,
     rib: mpsc::WeakSender<RibMsg>,
     log: Log,
+    startup_wait: Duration,
 ) -> Result<FibHandle, String> {
     let mut kernel = Netlink::open().map_err(open_error)?;
     probe(&mut kernel)?;
@@ -116,7 +117,7 @@ pub fn start(
             let _span = info_span!("fib").entered();
             let mut fib = Fib::new(kernel, settings);
             fib.attach_log(log);
-            run(fib, rx, rib, &pending);
+            run(fib, rx, rib, &pending, startup_wait);
         })
         .map_err(|err| format!("[kernel]: cannot start the FIB thread: {err}"))?;
     Ok(FibHandle { tx, thread })
@@ -127,6 +128,7 @@ pub(super) fn run<K: Kernel>(
     rx: std_mpsc::Receiver<FibMsg>,
     rib: mpsc::WeakSender<RibMsg>,
     pending: &AtomicBool,
+    startup_wait: Duration,
 ) {
     fib.load_local();
     let mut adopt_until = None;
@@ -138,7 +140,7 @@ pub(super) fn run<K: Kernel>(
                 routes,
                 "kept the kernel routes of an earlier run until the neighbors send them again"
             );
-            adopt_until = Some(Instant::now() + STALE_PATH_TIME);
+            adopt_until = Some(Instant::now() + startup_wait + STALE_PATH_TIME);
         }
         Err(err) => error!(%err, "cannot read what an earlier run left in the kernel"),
     }

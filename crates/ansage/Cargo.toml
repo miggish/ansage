@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 ansage-bgp = { workspace = true, features = ["serde"] }
 ansage-netlink.workspace = true
+ansage-rtr.workspace = true
 
 bytes.workspace = true
 clap.workspace = true

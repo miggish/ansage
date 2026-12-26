@@ -73,7 +73,8 @@ fn groups(path: bool, communities: bool, large_communities: bool) -> u8 {
 
 /// What the conditions of `rule` test besides prefix and source.
 fn reads(rule: &Rule) -> u8 {
-    let path = !rule.origin_as.is_empty()
+    let path = rule.rpki.is_some()
+        || !rule.origin_as.is_empty()
         || !rule.as_path_contains.is_empty()
         || rule.as_path_max_len.is_some();
     groups(
@@ -104,6 +105,7 @@ fn covers(wide: &Rule, narrow: &Rule) -> bool {
         && list(&wide.from_role, &narrow.from_role)
         && list(&wide.from_neighbor, &narrow.from_neighbor)
         && list(&wide.prefixes, &narrow.prefixes)
+        && (wide.rpki.is_none() || wide.rpki == narrow.rpki)
         && list(&wide.origin_as, &narrow.origin_as)
         && list(&wide.as_path_contains, &narrow.as_path_contains)
         && wide
@@ -184,6 +186,7 @@ static UNCHANGED: Rule = Rule {
     from_neighbor: Vec::new(),
     prefixes: Vec::new(),
     origin_as: Vec::new(),
+    rpki: None,
     as_path_contains: Vec::new(),
     as_path_max_len: None,
     communities: Vec::new(),

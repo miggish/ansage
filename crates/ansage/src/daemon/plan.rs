@@ -4,7 +4,7 @@ use std::{collections::HashSet, net::SocketAddr};
 
 use crate::config::Config;
 
-use crate::config::{History, Kernel};
+use crate::config::{History, Kernel, Rpki};
 
 use crate::config::Neighbor;
 
@@ -38,6 +38,13 @@ pub struct Plan {
     /// New `[kernel]` settings: routes move to the new table or metric,
     /// families follow.
     pub kernel: Option<Kernel>,
+    /// New `[rpki]` settings; no caches if the section was removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpki: Option<Rpki>,
+    /// The cache whose data is in use, if it is no longer configured: its data
+    /// is dropped at once. Known to the daemon, not from the configs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpki_dropped: Option<SocketAddr>,
     /// New `[history]` settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<History>,
@@ -81,7 +88,12 @@ pub fn plan(old: &Config, new: &Config) -> Result<Plan, String> {
         let key = n.socket_addr();
         match old.neighbors.iter().find(|o| o.socket_addr() == key) {
             None => plan.added.push(key),
-            Some(o) if old.session(o) != new.session(n) => plan.restarted.push(key),
+            Some(o)
+                if old.session(o) != new.session(n)
+                    || tracks_inputs(old, o) != tracks_inputs(new, n) =>
+            {
+                plan.restarted.push(key)
+            }
             Some(o) if o == n && !filters_changed(old, new, n) => {}
             Some(o) => {
                 // None of these needs the session: `install` only changes
@@ -142,10 +154,19 @@ pub fn plan(old: &Config, new: &Config) -> Result<Plan, String> {
     if old.kernel != new.kernel {
         plan.kernel = new.kernel.clone();
     }
+    if old.rpki != new.rpki {
+        plan.rpki = Some(new.rpki.clone().unwrap_or_default());
+    }
     if old.history != new.history {
         plan.history = Some(new.history);
     }
     Ok(plan)
+}
+
+// Crossing this boundary needs a complete set of original inputs or must
+// discard a retained set, including any stale routes.
+fn tracks_inputs(config: &Config, n: &Neighbor) -> bool {
+    matches!(&n.import, ImportPolicy::Filter(name) if config.filters.get(name).is_some_and(|f| f.rules.iter().any(|r| r.rpki.is_some())))
 }
 
 /// A filter `n` uses is defined differently in `new`.
@@ -205,6 +226,42 @@ mod tests {
         let history = p.history.unwrap();
         assert_eq!((history.events, history.route_events), (10_000, 0));
         assert!(plan(&parse(&new), &parse(&new)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rpki_changes_without_a_restart() {
+        let with = |rpki: &str| parse(&format!("{BASE}\n[rpki]\ncaches = [{rpki}]\n"));
+        let one = with("\"127.0.0.1:3323\"");
+        let two = with("\"127.0.0.2:3323\", \"127.0.0.1:3323\"");
+        let swapped = with("\"127.0.0.1:3323\", \"127.0.0.2:3323\"");
+        for (old, new, caches) in [
+            (&parse(BASE), &one, 1),
+            (&one, &two, 2),
+            (&two, &swapped, 2),
+            (&one, &parse(BASE), 0),
+        ] {
+            let p = plan(old, new).unwrap();
+            assert_eq!(p.rpki.unwrap().caches.len(), caches);
+        }
+        assert!(plan(&two, &two).unwrap().is_empty());
+    }
+
+    #[test]
+    fn changes_to_rpki_input_retention_reconnect_only_the_affected_peer() {
+        let text = BASE.replace(
+            "description = \"r1\"",
+            "description = \"r1\"\nimport = 'in'",
+        );
+        let base = format!(
+            "{text}\n[rpki]\ncaches=['127.0.0.1:3323']\n[[filter.in.rule]]\naction='accept'\n"
+        );
+        let old = parse(&base);
+        let valid = parse(&format!("{base}rpki='valid'\n"));
+        let invalid = parse(&format!("{base}rpki='invalid'\n"));
+        for (a, b) in [(&old, &valid), (&valid, &old)] {
+            assert_eq!(plan(a, b).unwrap().restarted, [addr("10.0.0.1")]);
+        }
+        assert_eq!(plan(&valid, &invalid).unwrap().updated, [addr("10.0.0.1")]);
     }
 
     #[test]

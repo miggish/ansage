@@ -204,6 +204,9 @@ impl Rib {
     /// Once all is sent and applied, tells it that the neighbors are in
     /// sync.
     pub fn flush_fib(&mut self) {
+        if self.startup.is_some() {
+            return;
+        }
         let msg = match self.next_fib_batch() {
             Some(routes) => FibMsg::Routes(routes),
             None => {

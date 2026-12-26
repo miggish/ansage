@@ -1,0 +1,131 @@
+---
+title: RPKI origin validation
+description: Check the origin of IPv4 and IPv6 routes, reject invalid announcements and handle cache outages.
+---
+
+Start by checking the routes you already receive. Connecting a cache
+leaves import and export policy unchanged. A new configuration still
+accepts no learned routes and exports only your own prefixes.
+
+## Connect a cache
+
+Run an RPKI validator that serves the RPKI to Router protocol (RTR).
+The validator checks signed objects and serves validated ROA payloads
+(VRPs). Each VRP gives a prefix, a maximum prefix length and an AS number.
+Ansage checks the origin of a BGP route against those records. It cannot
+tell whether the rest of the AS path is legitimate.
+
+Add this table at the end of `ansage.toml`, using your cache's address
+and listening port. Use loopback or a
+[trusted network](/docs/guides/security#rtr-cache-connections).
+
+```toml
+[rpki]
+caches = ["127.0.0.1:3323"]
+startup_wait = 30
+```
+
+```sh
+ansage reload --dry-run
+ansage reload
+ansage show summary
+ansage doctor
+```
+
+Look for `synced`, the expected source, a serial and plausible VRP counts
+for both families. An empty table can be synchronized. Check the validator
+if the counts are unexpectedly low.
+
+## Read the result
+
+```sh
+ansage show rib 198.51.100.0/24
+ansage show rib 2001:db8:1::/48
+ansage history 198.51.100.0/24 --type rejected
+```
+
+For example, suppose the only record covering `198.51.100.0/24` permits
+AS64501 to announce that prefix with a maximum length of 24.
+
+| Announcement | State | Reason |
+|---|---|---|
+| `198.51.100.0/24` from AS64501 | `valid` | At least one record allows both the origin and the length. |
+| `198.51.100.0/24` from AS64502 | `invalid` | A record covers the route but none allows this origin. |
+| `198.51.100.0/25` from AS64501 | `invalid` | The route is more specific than the allowed maximum. |
+| A route with no covering record | `not-found` | There is no authorization to check against. |
+
+The origin is the last AS in the final AS sequence, or the local AS for
+an empty path. A trailing AS set gives no single origin. It cannot match
+a covering record. A record for AS0 authorizes nobody.
+
+An invalid **own prefix stays announced** under the usual export policy.
+Check the warning in the log or `ansage doctor`, compare your AS number
+and prefix length with the authorization, and correct the announcement
+or ask the resource holder to update the ROA. Other networks may reject
+the route while it is invalid.
+
+## Reject invalid origins
+
+To enforce validation on one neighbor, add `rpki = "reject-invalid"`
+to its existing table. Keep your import policy. This example accepts
+all otherwise eligible routes from the neighbor.
+
+```toml
+[[neighbor]]
+address = "10.0.0.1"
+asn = 64501
+import = "all"
+rpki = "reject-invalid"
+```
+
+Review `ansage reload --impact` before applying the change. Switching
+this setting reconnects the neighbor. Ansage rejects invalid routes before
+evaluating import rules. Valid and `not-found` routes continue to import. To
+handle exceptions or change preferences, use an
+[import filter](/docs/guides/transit#rules) instead. Put local exceptions
+such as SLURM in the cache software.
+
+An import policy using RPKI needs extra memory. Ansage retains original
+inputs so it can recheck them in batches without waiting for another BGP
+UPDATE. Retained rejections count toward [prefix limits](/docs/guides/learn-routes#limit-what-a-neighbor-may-send).
+They cannot win best path, reach the kernel or be sent to neighbors.
+An exact prefix lookup lists them separately. History keeps the evidence
+at the time of rejection, including up to three covering records.
+
+Export rules can check learned routes from any neighbor, including iBGP.
+A cache change can change what a neighbor receives even if the best path
+stays the same. An `rpki` condition never matches an own prefix. Include
+an explicit accept rule for local routes if you want to send them.
+
+## Startup and outages
+
+On startup ansage advertises own prefixes immediately. It waits for the
+first complete data set before exporting learned routes, sending End-of-RIB
+or updating kernel routes. The wait ends after `startup_wait` seconds
+(default 30, maximum 360, 0 disables the wait). Ansage keeps trying the
+cache. It does not save VRPs across restarts. Allow for this wait during
+[upgrades](/docs/guides/upgrades).
+
+With no data, **every origin is `not-found`**. This includes the time
+after expiry. Routes previously rejected by `reject-invalid` can become
+usable. A filter accepting only `valid` routes would instead drop all
+learned routes it checks. Monitor [cache health](/docs/reference/metrics#rpki)
+and test your outage policy before enabling it.
+
+To use a backup, list the preferred cache first.
+
+```toml
+[rpki]
+caches = ["127.0.0.1:3323", "[2001:db8::2]:3323"]
+```
+
+Ansage uses one complete data set at a time. If the connection drops,
+it keeps the current table until its expiry deadline or a replacement
+syncs. It tries other caches and returns to a preferred one after a
+complete sync. A mismatched RTR session ID during an incremental query
+invalidates the old data immediately.
+
+A [reload or rollback](/docs/guides/reload) that removes the active source
+also drops its data immediately. Reloading does not start a new startup
+wait. To move caches without a gap, list the new one first, reload, wait
+for it to appear as the synchronized source, then remove the old one.

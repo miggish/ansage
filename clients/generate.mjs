@@ -26,6 +26,7 @@ function type(rust, omitNull = false) {
     if (/^(u8|u16|u32|u64|usize|Timestamp|SourceId)$/.test(rust)) return "number";
     if (/^(String|&'static str|Ipv[46]Addr|SocketAddr|State|ImportPolicy|ExportPolicy|NeighborRole|NeighborChange|Family|Prefix|Kind|Source|PeerAction|KernelState)$/.test(rust)) return "string";
     if (rust === "ItemJson") return "(EventJson | GapJson | StartJson)";
+    if (rust === "OriginState") return '"valid" | "invalid" | "not-found"';
     if (rust === "bool") return "boolean";
     if (rust === "serde_json::Value") return "unknown";
     if (!structs.has(rust)) throw Error("Unsupported Rust type " + rust);
@@ -40,7 +41,8 @@ for (const name of queue) {
     for (const raw of structs.get(name).split("\n")) {
         const line = raw.trim();
         if (!line || line.startsWith("//")) continue;
-        if (["Kernel", "History"].includes(name) && line.startsWith("#[serde(default")) continue;
+        if (["Kernel", "History", "Rpki"].includes(name) && line.startsWith("#[serde(default")) continue;
+        if (line === '#[serde(with = "prefix_text")]') continue;
         const attr = line.match(/^#\[serde\((rename|skip_serializing_if|serialize_with) = "([^"]+)"\)\]$/);
         if (attr) {
             if (attr[1] === "rename") rename = attr[2];

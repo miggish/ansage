@@ -29,6 +29,7 @@ pub mod pool;
 mod query;
 pub mod table;
 mod trace;
+mod validation;
 
 pub use export::encode_batch;
 pub use hints::Hint;
@@ -150,6 +151,10 @@ struct Stale {
 }
 
 pub struct Rib {
+    pub(crate) startup: Option<(Instant, tokio::sync::oneshot::Receiver<()>)>,
+    pub(crate) health: Option<tokio::sync::watch::Receiver<crate::rpki::Health>>,
+    pub(crate) snapshots: Option<tokio::sync::watch::Receiver<Option<crate::rpki::Data>>>,
+    validation: validation::Validation,
     config: RibConfig,
     pool: AttrPool,
     v4: Table<Prefix4>,
@@ -183,9 +188,30 @@ fn family_index(afi: Afi) -> usize {
 }
 
 impl Rib {
+    fn finish_startup(&mut self) {
+        self.startup = None;
+        // Rebuild from current winners so withdrawals during the wait stick.
+        for state in self
+            .peers
+            .values_mut()
+            .filter(|s| s.settings.export.learned())
+        {
+            state
+                .out
+                .recheck(self.v4.iter_best().map(|(p, _)| Prefix::V4(p)));
+            state
+                .out
+                .recheck(self.v6.iter_best().map(|(p, _)| Prefix::V6(p)));
+        }
+    }
+
     pub fn new(config: RibConfig) -> Self {
         let mut rib = Self {
             config,
+            startup: None,
+            health: None,
+            snapshots: None,
+            validation: Default::default(),
             pool: AttrPool::default(),
             v4: Table::default(),
             v6: Table::default(),
@@ -385,15 +411,50 @@ fn prefer<'a>(
 /// Runs the RIB until every sender is gone.
 pub async fn run(mut rib: Rib, mut rx: mpsc::Receiver<RibMsg>) {
     let mut out = Vec::new();
+    let mut snapshots = rib.snapshots.take();
+    let mut release = false;
+    let mut snapshot_ready = true;
     loop {
         let deadline = rib.next_deadline();
         let msg = tokio::select! {
+            () = async {
+                if let Some((deadline, rx)) = &mut rib.startup
+                    && !matches!(tokio::time::timeout_at((*deadline).into(), rx).await, Ok(Ok(()))) {
+                        warn!("RPKI startup wait ended without cache data");
+                    }
+            }, if rib.startup.is_some() && !release => {
+                release = true;
+                None
+            }
+            closed = async {
+                match &mut snapshots {
+                    Some(rx) => rx.changed().await.is_err(),
+                    None => std::future::pending().await,
+                }
+            }, if !rib.validation.busy() => {
+                if closed {snapshots = None;} else {snapshot_ready = true;}
+                None
+            }
+            () = tokio::task::yield_now(), if rib.validation.busy() => {
+                None
+            }
             msg = rx.recv() => match msg {
                 Some(msg) => Some(msg),
                 None => break,
             },
             _ = sleep_until(deadline), if deadline.is_some() => None,
         };
+        // Coalesce serial updates during a scan, but stop using a cache
+        // immediately when it expires or a rollback replaces it.
+        if let Some(rx) = &mut snapshots
+            && (snapshot_ready || rx.has_changed().unwrap_or(false))
+            && (!rib.validation.busy()
+                || rx.borrow().as_ref().map(|d| d.source) != rib.validation.snapshot.map(|s| s.0))
+        {
+            snapshot_ready = false;
+            let data = rx.borrow_and_update().clone();
+            rib.install_snapshot(data);
+        }
         match msg {
             Some(msg) => rib.handle(msg, &mut out),
             None => rib.expire(Instant::now()),
@@ -406,6 +467,16 @@ pub async fn run(mut rib: Rib, mut rx: mpsc::Receiver<RibMsg>) {
             }
             // Before the next message can replace the session it is for.
             rib.send(&mut out);
+        }
+        rib.revalidate();
+        if release
+            && !rib.validation.busy()
+            && !snapshots
+                .as_ref()
+                .is_some_and(|rx| rx.has_changed().unwrap_or(false))
+        {
+            release = false;
+            rib.finish_startup();
         }
         rib.flush(&mut out);
         rib.flush_fib();

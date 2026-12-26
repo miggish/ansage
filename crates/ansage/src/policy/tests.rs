@@ -36,6 +36,7 @@ fn learned(role: Option<NeighborRole>) -> Source {
 
 fn view<'a>(prefix: &str, source: Source, attrs: &'a [PathAttr]) -> RouteView<'a> {
     RouteView {
+        rpki: crate::config::OriginState::NotFound,
         prefix: prefix.parse().unwrap(),
         source,
         attrs,
@@ -229,4 +230,17 @@ fn egress_otc() {
         None,
         "kept as is"
     );
+}
+
+#[test]
+fn rpki_conditions_only_match_learned_routes() {
+    let rules = filter("[[rule]]\nrpki='invalid'\naction='reject'\n[[rule]]\naction='accept'");
+    let attrs = attrs(&[], &[]);
+    let mut route = view("192.0.2.0/24", Source::Own, &attrs);
+    route.rpki = crate::config::OriginState::Invalid;
+    assert!(rules.verdict(&route).accept);
+    route.source = learned(None);
+    assert!(!rules.verdict(&route).accept);
+    route.rpki = crate::config::OriginState::NotFound;
+    assert!(rules.verdict(&route).accept);
 }

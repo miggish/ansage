@@ -287,6 +287,7 @@ impl Rib {
             .into_iter()
             .map(Prefix::V4)
             .chain(self.v6.prefixes_of(peer).into_iter().map(Prefix::V6))
+            .chain(self.validation.rejected(peer))
             .collect();
         let kept = prefixes.len();
         if kept == 0 {
@@ -317,7 +318,15 @@ impl Rib {
     fn remove_routes(&mut self, peer: SourceId, tables: [bool; 2], reason: &'static str) -> usize {
         // Keep only the keys for one family at a time. Process each change
         // before removing the next route, even on a full-table disconnect.
-        let mut removed = 0;
+        let rejected: Vec<_> = self
+            .validation
+            .rejected(peer)
+            .filter(|p| tables[family_index(p.afi())])
+            .collect();
+        let mut removed = rejected.len();
+        for prefix in rejected {
+            self.withdraw(peer, prefix, reason);
+        }
         if tables[0] {
             for p in self.v4.prefixes_of(peer) {
                 self.withdraw(peer, Prefix::V4(p), reason);

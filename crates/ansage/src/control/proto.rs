@@ -39,6 +39,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use crate::config::OriginState;
 use ansage_bgp::session::State;
 
 use ansage_bgp::wire::NextHop;
@@ -363,6 +364,8 @@ impl TestRequest {
 /// Reply to `test`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TraceJson {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpki: Option<crate::config::OriginState>,
     pub prefix: String,
     /// The tested route as the neighbor sends it.
     pub tested: Option<RouteJson>,
@@ -410,6 +413,7 @@ impl TraceJson {
     pub fn new(trace: &Trace, name: impl Fn(SourceId) -> String) -> Self {
         let rule = |r: Option<usize>| r.map(|i| i + 1);
         Self {
+            rpki: trace.rpki,
             prefix: trace.prefix.to_string(),
             tested: trace.tested.as_ref().map(|r| RouteJson::new(r, &name)),
             import: trace.import.as_ref().map(|i| ImportJson {
@@ -442,6 +446,7 @@ impl TraceJson {
                     rule: rule(e.rule),
                     route: e.sent.then(|| {
                         let info = RouteInfo {
+                            rpki: None,
                             prefix: trace.prefix,
                             source: LOCAL,
                             best: false,
@@ -542,6 +547,8 @@ pub enum Reply {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Summary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpki: Option<RpkiStatus>,
     /// ansage version.
     pub version: &'static str,
     pub asn: u32,
@@ -582,6 +589,9 @@ pub struct ManagedPrefix {
 /// Reply to `reload_impact`.
 #[derive(Debug, Serialize)]
 pub struct ImpactReply {
+    /// Source and serial of the snapshot used for every step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpki_snapshot: Option<String>,
     /// For `reload_expected`. Valid until the running config or the file
     /// changes, or ansage restarts.
     pub id: String,
@@ -658,6 +668,8 @@ pub struct PeerDetail {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RibReply {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<OriginCheck>,
     /// Best routes in the RIB of the requested families (not with `prefix`).
     pub total: Option<usize>,
     pub routes: Vec<RouteJson>,
@@ -672,6 +684,8 @@ pub struct RibReply {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RouteJson {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpki: Option<Evidence>,
     pub prefix: String,
     /// "local" for our own prefixes, else the neighbor's address.
     pub source: String,
@@ -727,6 +741,7 @@ impl RouteJson {
     /// `source` names the neighbor a route came from.
     pub fn new(route: &RouteInfo, source: impl Fn(SourceId) -> String) -> Self {
         let mut json = Self {
+            rpki: route.rpki.clone(),
             prefix: route.prefix.to_string(),
             source: if route.source == LOCAL {
                 "local".to_string()
@@ -877,6 +892,7 @@ mod tests {
     #[test]
     fn route_json() {
         let route = RouteInfo {
+            rpki: None,
             prefix: "2001:db8:2::/48".parse().unwrap(),
             source: 2,
             best: true,
@@ -912,5 +928,60 @@ mod tests {
         };
         let json = RouteJson::new(&own, |_| unreachable!());
         assert_eq!((json.source.as_str(), json.next_hop), ("local", None));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RpkiStatus {
+    pub caches: Vec<SocketAddr>,
+    pub source: Option<SocketAddr>,
+    pub synced: bool,
+    pub serial: Option<u32>,
+    pub expires_in_seconds: Option<u64>,
+    pub vrps_ipv4: usize,
+    pub vrps_ipv6: usize,
+    pub rechecking: bool,
+    pub retained_valid: usize,
+    pub retained_invalid: usize,
+    pub retained_not_found: usize,
+    pub rejected: usize,
+    pub examples: Vec<OriginCheck>,
+    pub invalid_own: usize,
+    pub own_examples: Vec<OriginCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginCheck {
+    #[serde(with = "prefix_text")]
+    pub prefix: Prefix,
+    pub neighbor_id: Option<SourceId>,
+    pub evidence: Evidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub state: OriginState,
+    pub origin_asn: Option<u32>,
+    pub covering: usize,
+    pub vrps: Vec<Authorization>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Authorization {
+    #[serde(with = "prefix_text")]
+    pub prefix: Prefix,
+    pub max_len: u8,
+    pub asn: u32,
+}
+
+mod prefix_text {
+    use super::*;
+    pub fn serialize<S: serde::Serializer>(p: &Prefix, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(p)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Prefix, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
     }
 }

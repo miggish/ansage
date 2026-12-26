@@ -548,7 +548,7 @@ fn prefix_query_lists_candidates_best_first() {
     run(&mut rib, vec![up1, up2, longer, shorter]);
 
     let prefix = p("10.0.0.0/8");
-    let routes = ask(&mut rib, |reply| Query::Prefix { prefix, reply });
+    let routes = ask(&mut rib, |reply| Query::Prefix { prefix, reply }).0;
     let sources: Vec<_> = routes.iter().map(|r| (r.source, r.best)).collect();
     assert_eq!(sources, [(2, true), (1, false)], "shorter AS_PATH wins");
     assert!(routes.iter().all(|r| r.prefix == prefix));
@@ -560,11 +560,15 @@ fn prefix_query_lists_candidates_best_first() {
 
     // Our own prefix comes from LOCAL; an unknown prefix has no routes.
     let prefix = p("192.0.2.0/24");
-    let own = ask(&mut rib, |reply| Query::Prefix { prefix, reply });
+    let own = ask(&mut rib, |reply| Query::Prefix { prefix, reply }).0;
     assert_eq!(own.len(), 1);
     assert_eq!((own[0].source, own[0].best), (LOCAL, true));
     let prefix = p("198.51.100.0/24");
-    assert!(ask(&mut rib, |reply| Query::Prefix { prefix, reply }).is_empty());
+    assert!(
+        ask(&mut rib, |reply| Query::Prefix { prefix, reply })
+            .0
+            .is_empty()
+    );
 }
 
 #[test]
@@ -3130,4 +3134,613 @@ fn trace_knows_unreachable_next_hops() {
         let kernel = rib.trace(query).unwrap().kernel;
         assert_eq!((kernel.installed, kernel.reason), (reachable, reason));
     }
+}
+
+#[test]
+fn startup_exports_only_own_routes_until_the_cache_is_ready() {
+    let config: Config = toml::from_str(TRANSIT).unwrap();
+    let mut rib = Rib::new(RibConfig::new(&config));
+    let (_tx, rx) = oneshot::channel();
+    rib.startup = Some((Instant::now() + Duration::from_secs(30), rx));
+    let (provider, _p) = up(1, 64501);
+    let (customer, _c) = up(2, 64510);
+    let v4 = "198.51.100.0/24";
+    let v6 = "2001:db8:2::/48";
+    let gone = "203.0.113.0/24";
+    let update = |update| RibMsg::Update { peer: 1, update };
+    let first = exports(
+        run(
+            &mut rib,
+            vec![
+                provider,
+                customer,
+                update(learned(&[64501], &[v4, gone])),
+                update(learned_v6(
+                    NextHop::V6 {
+                        global: "2001:db8::2".parse().unwrap(),
+                        link_local: None,
+                    },
+                    v6,
+                )),
+            ],
+        ),
+        2,
+    );
+    assert!(sent(&first, "192.0.2.0/24").is_some());
+    assert!(first[0].end_of_rib.is_empty());
+    for prefix in [v4, v6, gone] {
+        assert!(sent(&first, prefix).is_none());
+    }
+    let withdrawal = Update {
+        withdrawn: vec![gone.parse().unwrap()],
+        ..Update::default()
+    };
+    assert!(
+        exports(
+            run(
+                &mut rib,
+                vec![RibMsg::Ready { peer: 2 }, update(withdrawal)]
+            ),
+            2
+        )
+        .is_empty()
+    );
+    rib.finish_startup();
+    let after = exports(run(&mut rib, vec![]), 2);
+    assert!(sent(&after, v4).is_some());
+    assert!(sent(&after, v6).is_some());
+    assert!(sent(&after, gone).is_none());
+    assert_eq!(after[0].end_of_rib, [Afi::IPV4, Afi::IPV6]);
+}
+
+#[test]
+fn startup_holds_kernel_batches() {
+    let (mut rib, kernel) = rib_with_fib();
+    let (_tx, rx) = oneshot::channel();
+    rib.startup = Some((Instant::now(), rx));
+    let (peer, _peer) = up(1, 64501);
+    run(
+        &mut rib,
+        vec![
+            peer,
+            RibMsg::Update {
+                peer: 1,
+                update: learned(&[64501], &["198.51.100.0/24"]),
+            },
+        ],
+    );
+    rib.flush_fib();
+    assert!(kernel.try_recv().is_err());
+    rib.finish_startup();
+    rib.flush_fib();
+    assert!(matches!(kernel.try_recv(), Ok(FibMsg::Routes(_))));
+}
+
+#[tokio::test]
+async fn startup_releases_end_of_rib_without_another_peer_message() {
+    for synced in [true, false] {
+        let mut rib = rib(None);
+        let (ready, rx) = oneshot::channel();
+        let wait = if synced {
+            Duration::from_secs(60)
+        } else {
+            Duration::ZERO
+        };
+        rib.startup = Some((Instant::now() + wait, rx));
+        let (peer, mut batches) = up(1, 64501);
+        let first = exports(run(&mut rib, vec![peer]), 1);
+        assert!(first[0].end_of_rib.is_empty());
+        assert!(run(&mut rib, vec![RibMsg::Ready { peer: 1 }]).is_empty());
+        let (tx, messages) = mpsc::channel(1);
+        let task = tokio::spawn(super::run(rib, messages));
+        if synced {
+            ready.send(()).unwrap();
+        }
+        let Some(PeerMsg::Export(batch)) =
+            tokio::time::timeout(Duration::from_secs(3), batches.recv())
+                .await
+                .unwrap()
+        else {
+            panic!("missing End-of-RIB")
+        };
+        assert_eq!(batch.end_of_rib, [Afi::IPV4, Afi::IPV6]);
+        drop(tx);
+        task.await.unwrap();
+    }
+}
+
+pub(super) fn origin_data(asn: u32) -> crate::rpki::Data {
+    use ansage_rtr::{session::Update as Records, table::VrpTable, wire::Vrp};
+    let records = [
+        ("198.51.100.0/24", 32),
+        ("2001:db8:99::/48", 64),
+        ("203.0.113.0/24", 24),
+    ]
+    .map(|(prefix, max_len)| Vrp {
+        prefix: p(prefix),
+        asn,
+        max_len,
+    });
+    let (table, _) = VrpTable::default()
+        .apply(Records::Full(records.to_vec()))
+        .unwrap();
+    crate::rpki::Data {
+        source: "127.0.0.1:3323".parse().unwrap(),
+        serial: 1,
+        table: table.into(),
+        expires: Instant::now() + Duration::from_secs(3600),
+    }
+}
+
+fn enforcing(limit: Option<u32>) -> Rib {
+    let mut rib = rib(limit);
+    rib.config.peers.get_mut(&1).unwrap().reject_invalid = true;
+    let (peer, _rx) = up_gr(1, true);
+    run(&mut rib, vec![peer]);
+    rib
+}
+
+fn from_one(update: Update) -> RibMsg {
+    RibMsg::Update { peer: 1, update }
+}
+
+#[test]
+fn rpki_rechecks_both_families_and_keeps_a_non_enforcing_alternative() {
+    let mut rib = enforcing(None);
+    let v4 = "198.51.100.0/24";
+    let v6 = "2001:db8:99::/48";
+    let hop = NextHop::V6 {
+        global: "2001:db8::2".parse().unwrap(),
+        link_local: None,
+    };
+    let (other, _rx) = up(2, 64502);
+    run(
+        &mut rib,
+        vec![
+            other,
+            from_one(learned(&[64501], &[v4])),
+            from_one(learned_v6(hop, v6)),
+            RibMsg::Update {
+                peer: 2,
+                update: learned(&[64502, 64503], &[v4]),
+            },
+        ],
+    );
+    for (data, accepted) in [
+        (Some(origin_data(64504)), false),
+        (Some(origin_data(64501)), true),
+        (Some(origin_data(64504)), false),
+        (None, true),
+    ] {
+        rib.install_snapshot(data);
+        rib.revalidate();
+        let status = rib.summary().rpki.unwrap();
+        assert_eq!(status.rejected, if accepted { 0 } else { 2 });
+        assert_eq!(status.retained_invalid, status.rejected);
+        assert_eq!(
+            status.retained_valid + status.retained_not_found + status.retained_invalid,
+            2
+        );
+        assert_eq!(
+            status.retained_not_found,
+            if status.source.is_none() { 2 } else { 0 }
+        );
+        for prefix in [p(v4), p(v6)] {
+            let (_, rejected) = ask(&mut rib, |reply| Query::Prefix { prefix, reply });
+            assert_eq!(rejected.len(), usize::from(!accepted));
+            if !accepted {
+                assert_eq!(rejected[0].neighbor_id, Some(1));
+                assert_eq!(rejected[0].evidence.vrps[0].asn, 64504);
+            }
+        }
+        assert_eq!(rib.peers[&1].received, [1, 1]);
+        assert_eq!(rib.peers[&1].offered.accepted, 2);
+        assert_eq!(
+            rib.best_route(&p(v4)).unwrap().0,
+            if accepted { 1 } else { 2 }
+        );
+        assert_eq!(rib.route_count(&p(v6)), usize::from(accepted));
+        if accepted {
+            assert_eq!(rib.pool.mp_next_hop(rib.routes(p(v6))[0].attrs), Some(&hop));
+        }
+    }
+}
+
+#[test]
+fn rpki_replacements_withdrawals_and_limits_count_each_prefix_once() {
+    let disconnected = rib(None).pool.len();
+    let mut rib = enforcing(Some(1));
+    let before = rib.pool.len();
+    let v4 = "198.51.100.0/24";
+    rib.validation.install(Some(origin_data(64502)));
+    for origin in [64503, 64503, 64502, 64503] {
+        run(&mut rib, vec![from_one(learned(&[64501, origin], &[v4]))]);
+        assert_eq!(rib.peers[&1].received, [1, 0]);
+        assert_eq!(rib.route_count(&p(v4)), usize::from(origin == 64502));
+    }
+    run(
+        &mut rib,
+        vec![from_one(Update {
+            withdrawn: vec![v4.parse().unwrap()],
+            ..Update::default()
+        })],
+    );
+    assert!(rib.validation.routes.is_empty());
+    assert_eq!(rib.pool.len(), before);
+    assert_eq!(rib.peers[&1].received, [0, 0]);
+    let out = run(
+        &mut rib,
+        vec![from_one(learned(&[64501], &[v4, "198.51.100.0/25"]))],
+    );
+    assert!(
+        out.iter()
+            .any(|(_, m)| matches!(m, PeerMsg::Teardown { .. }))
+    );
+    run(
+        &mut rib,
+        vec![RibMsg::Down {
+            peer: 1,
+            retain: None,
+        }],
+    );
+    assert!(rib.validation.routes.is_empty());
+    assert_eq!(rib.pool.len(), disconnected);
+}
+
+#[test]
+fn rpki_replay_during_restart_does_not_refresh_stale_routes() {
+    let mut rib = enforcing(None);
+    let v4 = "198.51.100.0/24";
+    rib.validation.install(Some(origin_data(64502)));
+    run(
+        &mut rib,
+        vec![
+            from_one(learned(&[64501], &[v4])),
+            RibMsg::Down {
+                peer: 1,
+                retain: retain(120, &[Afi::IPV4]),
+            },
+        ],
+    );
+    assert_eq!(stale_count(&rib, 1), Some(1));
+    rib.validation.install(None);
+    rib.revalidate();
+    assert_eq!(rib.route_count(&p(v4)), 1);
+    let (peer, _rx) = up_gr(1, true);
+    run(&mut rib, vec![peer, from_one(eor(Afi::IPV4))]);
+    assert_eq!(rib.route_count(&p(v4)), 0);
+    assert!(rib.validation.routes.is_empty());
+    assert_eq!(rib.peers[&1].received, [0, 0]);
+}
+
+fn many_inputs() -> (Rib, Vec<String>) {
+    let mut rib = enforcing(None);
+    let prefixes: Vec<_> = (0..1100)
+        .map(|i| format!("2001:db8:99:{i:x}::/64"))
+        .collect();
+    let mut update = learned_v6(
+        NextHop::V6 {
+            global: "2001:db8::2".parse().unwrap(),
+            link_local: None,
+        },
+        &prefixes[0],
+    );
+    update.mp_reach.as_mut().unwrap().nlri = prefixes.iter().map(|s| p(s)).collect();
+    run(&mut rib, vec![from_one(update)]);
+    (rib, prefixes)
+}
+
+#[tokio::test]
+async fn rollback_replaces_the_cache_before_the_next_batch() {
+    let (mut rib, _) = many_inputs();
+    rib.install_snapshot(Some(origin_data(64502)));
+    rib.revalidate();
+    assert!(rib.validation.busy());
+
+    // A rollback removes the trial cache while its scan is incomplete.
+    let (_publish, data) = tokio::sync::watch::channel(None);
+    rib.snapshots = Some(data);
+    let (tx, messages) = mpsc::channel(1);
+    let (reply, result) = oneshot::channel();
+    tx.send(RibMsg::Query(Query::Summary(reply))).await.unwrap();
+    let task = tokio::spawn(super::run(rib, messages));
+    assert_eq!(result.await.unwrap().rpki.unwrap().source, None);
+    drop(tx);
+    task.await.unwrap();
+}
+
+#[test]
+fn replacing_a_cache_rechecks_both_sides_of_the_batch_cursor() {
+    let (mut rib, _) = many_inputs();
+    rib.install_snapshot(Some(origin_data(64502)));
+    while rib.validation.busy() {
+        rib.revalidate();
+    }
+    assert_eq!(rib.validation.rejected(1).count(), 1100);
+    rib.install_snapshot(None);
+    rib.revalidate();
+    assert!(rib.validation.busy());
+    let mut replacement = origin_data(64501);
+    replacement.source.set_port(3324);
+    replacement.table = Default::default();
+    rib.install_snapshot(Some(replacement));
+    while rib.validation.busy() {
+        rib.revalidate();
+    }
+    assert_eq!(rib.validation.rejected(1).count(), 0);
+    assert_eq!(rib.peers[&1].received, [0, 1100]);
+}
+
+#[test]
+fn rpki_batch_cursor_survives_withdrawals() {
+    let (mut rib, prefixes) = many_inputs();
+    rib.validation.install(Some(origin_data(64502)));
+    rib.revalidate();
+    assert!(rib.validation.busy());
+    let last = p(&prefixes[1099]);
+    rib.withdraw(1, last, "withdrawal");
+    rib.revalidate();
+    assert!(!rib.validation.busy());
+    assert_eq!(rib.validation.rejected(1).count(), 1099);
+    rib.validation.install(None);
+    while rib.validation.busy() {
+        rib.revalidate();
+    }
+    assert_eq!(rib.route_count(&last), 0);
+    assert_eq!(rib.peers[&1].received, [0, 1099]);
+}
+
+#[test]
+fn rpki_restores_original_input_through_import_and_updates_exports() {
+    let mut config: Config = toml::from_str(TRANSIT).unwrap();
+    config.neighbors[1].rpki = Some(crate::config::OriginPolicy::RejectInvalid);
+    let mut rib = Rib::new(RibConfig::new(&config));
+    let (customer, _c) = up(2, 64510);
+    let (peer, _p) = up(3, 64502);
+    run(&mut rib, vec![customer, peer]);
+    let prefix = "203.0.113.0/24";
+    let update = learned(&[64510], &[prefix]);
+    let before = step(&mut rib, vec![RibMsg::Update { peer: 2, update }]);
+    let attrs = sent(&before[&3], prefix).unwrap();
+    rib.validation.install(Some(origin_data(64501)));
+    rib.revalidate();
+    assert!(withdrawn(&step(&mut rib, vec![])[&3], prefix));
+    rib.validation.install(Some(origin_data(64510)));
+    rib.revalidate();
+    assert_eq!(sent(&step(&mut rib, vec![])[&3], prefix), Some(attrs));
+}
+
+#[tokio::test]
+async fn rpki_first_snapshot_precedes_startup_exports_and_expiry_restores_them() {
+    let config: Config = toml::from_str(TRANSIT).unwrap();
+    let mut rib = Rib::new(RibConfig::new(&config));
+    rib.config.peers.get_mut(&1).unwrap().reject_invalid = true;
+    let (ready, rx) = oneshot::channel();
+    rib.startup = Some((Instant::now() + Duration::from_secs(30), rx));
+    let (publish, data) = tokio::sync::watch::channel(None);
+    rib.snapshots = Some(data);
+    let (provider, _p) = up(1, 64501);
+    let (customer, mut batches) = up(2, 64510);
+    let prefix = "198.51.100.0/24";
+    run(
+        &mut rib,
+        vec![provider, customer, from_one(learned(&[64501], &[prefix]))],
+    );
+    run(&mut rib, vec![RibMsg::Ready { peer: 2 }]);
+    publish.send_replace(Some(origin_data(64501)));
+    publish.send_replace(Some(origin_data(64502)));
+    ready.send(()).unwrap();
+    let (tx, messages) = mpsc::channel(2);
+    let task = tokio::spawn(super::run(rib, messages));
+    let Some(PeerMsg::Export(first)) = tokio::time::timeout(Duration::from_secs(3), batches.recv())
+        .await
+        .unwrap()
+    else {
+        panic!("expected End-of-RIB")
+    };
+    assert!(!first.end_of_rib.is_empty());
+    assert!(first.announce.is_empty());
+    tx.send(RibMsg::Ready { peer: 2 }).await.unwrap();
+    publish.send_replace(None);
+    let Some(PeerMsg::Export(after)) = tokio::time::timeout(Duration::from_secs(3), batches.recv())
+        .await
+        .unwrap()
+    else {
+        panic!("missing restored route")
+    };
+    assert!(sent(&[after], prefix).is_some());
+    drop(tx);
+    task.await.unwrap();
+}
+
+fn with_origin_filter(incoming: bool) -> Rib {
+    let rules = if incoming {
+        TRANSIT.replace("import = \"all\"", "import = \"origins\"")
+    } else {
+        TRANSIT.replace(
+            "[filter.to-customer]",
+            "[filter.to-customer]\n[[filter.to-customer.rule]]\nrpki='invalid'\naction='reject'",
+        )
+    };
+    let config: Config = toml::from_str(&format!(
+        "{rules}
+[rpki]
+caches=['127.0.0.1:3323']
+[[filter.origins.rule]]
+rpki='valid'
+action='accept'
+local_pref=220
+[[filter.origins.rule]]
+rpki='not-found'
+action='accept'
+local_pref=80
+"
+    ))
+    .unwrap();
+    Rib::new(RibConfig::new(&config))
+}
+
+#[test]
+fn rpki_filter_retains_implicit_rejects_and_rewrites_originals() {
+    use crate::config::OriginState;
+    let mut rib = with_origin_filter(true);
+    let (peer, _rx) = up(1, 64501);
+    let v4 = "198.51.100.0/24";
+    let v6 = "2001:db8:99::/48";
+    run(
+        &mut rib,
+        vec![
+            peer,
+            from_one(learned(&[64501], &[v4])),
+            from_one(learned_v6(
+                NextHop::V6 {
+                    global: "2001:db8::2".parse().unwrap(),
+                    link_local: None,
+                },
+                v6,
+            )),
+        ],
+    );
+    for (data, state, pref) in [
+        (Some(origin_data(64503)), OriginState::Invalid, None),
+        (Some(origin_data(64501)), OriginState::Valid, Some(220)),
+        (None, OriginState::NotFound, Some(80)),
+    ] {
+        rib.install_snapshot(data);
+        rib.revalidate();
+        assert_eq!(rib.peers[&1].received, [1, 1]);
+        for prefix in [v4, v6] {
+            let mut query = test_route("127.0.0.1", prefix, &[64501]);
+            if let TestQuery::Route(route) = &mut query {
+                let hop = if prefix == v6 {
+                    "2001:db8::2"
+                } else {
+                    "127.0.0.2"
+                };
+                route.next_hop = Some(hop.parse().unwrap());
+            }
+            let trace = rib.trace(query).unwrap();
+            assert_eq!(trace.rpki, Some(state));
+            assert_eq!(trace.import.unwrap().accepted, pref.is_some());
+            let best = rib.best_route(&p(prefix));
+            assert_eq!(best.is_some(), pref.is_some());
+            if let Some(value) = pref {
+                assert!(best.unwrap().1.contains(&PathAttr::LocalPref(value)));
+            }
+        }
+    }
+}
+
+#[test]
+fn rpki_export_rechecks_an_unchanged_winner_without_import_validation() {
+    let mut rib = with_origin_filter(false);
+    let (provider, _p) = up(1, 64501);
+    let (customer, _c) = up(2, 64510);
+    let v4 = "198.51.100.0/24";
+    let v6 = "2001:db8:99::/48";
+    let first = exports(
+        run(
+            &mut rib,
+            vec![
+                provider,
+                customer,
+                from_one(learned(&[64501], &[v4])),
+                from_one(learned_v6(
+                    NextHop::V6 {
+                        global: "2001:db8::2".parse().unwrap(),
+                        link_local: None,
+                    },
+                    v6,
+                )),
+            ],
+        ),
+        2,
+    );
+    assert!(rib.validation.routes.is_empty());
+    rib.install_snapshot(Some(origin_data(64503)));
+    rib.revalidate();
+    let rejected = step(&mut rib, vec![]);
+    rib.install_snapshot(None);
+    rib.revalidate();
+    let restored = step(&mut rib, vec![]);
+    for prefix in [v4, v6] {
+        assert!(sent(&first, prefix).is_some());
+        assert!(withdrawn(&rejected[&2], prefix));
+        assert!(sent(&restored[&2], prefix).is_some());
+    }
+    assert!(sent(&first, "192.0.2.0/24").is_some());
+    assert!(!withdrawn(&rejected[&2], "192.0.2.0/24"));
+}
+
+#[test]
+fn duplicate_filter_reject_counts_once_until_withdrawal() {
+    let mut rib = with_origin_filter(true);
+    let (peer, _rx) = up(1, 64501);
+    let prefix = "198.51.100.0/24";
+    rib.install_snapshot(Some(origin_data(64503)));
+    run(
+        &mut rib,
+        vec![peer, from_one(learned(&[64501], &[prefix, prefix]))],
+    );
+    assert_eq!(rib.peers[&1].received, [1, 0]);
+    assert_eq!(rib.validation.rejected(1).count(), 1);
+    assert_eq!(rib.summary().rpki.unwrap().retained_invalid, 1);
+    rib.withdraw(1, p(prefix), "withdrawn");
+    assert_eq!(rib.peers[&1].received, [0, 0]);
+    assert!(rib.validation.routes.is_empty());
+    assert_eq!(rib.summary().rpki.unwrap().retained_invalid, 0);
+}
+
+#[test]
+fn rpki_history_keeps_bounded_evidence_across_expiry() {
+    use ansage_rtr::{session::Update as Records, table::VrpTable, wire::Vrp};
+    let mut rib = enforcing(None);
+    let mut data = origin_data(64496);
+    let prefix = p("198.51.100.0/24");
+    let records = (64496..64501)
+        .map(|asn| Vrp {
+            prefix,
+            asn,
+            max_len: 24,
+        })
+        .collect();
+    data.table = VrpTable::default()
+        .apply(Records::Full(records))
+        .unwrap()
+        .0
+        .into();
+    rib.install_snapshot(Some(data));
+    let seen = events(&mut rib, |rib| {
+        run(rib, vec![from_one(learned(&[64501], &["198.51.100.0/24"]))]);
+        assert_eq!(rib.route_count(&prefix), 0);
+        rib.install_snapshot(None);
+        rib.revalidate();
+    });
+    let e = &seen[0]["rpki"];
+    assert_eq!(e["state"], "invalid");
+    assert_eq!(e["origin_asn"], 64501);
+    assert_eq!(e["covering"], 5);
+    assert_eq!(e["vrps"].as_array().unwrap().len(), 3);
+    assert_eq!(rib.summary().rpki.unwrap().rejected, 0);
+    assert_eq!(
+        rib.candidates(prefix)[0].rpki.as_ref().unwrap().state,
+        crate::config::OriginState::NotFound
+    );
+}
+
+#[test]
+fn invalid_runtime_announcements_still_reach_neighbors() {
+    let mut rib = rib(None);
+    let (msg, _rx) = up(1, 64501);
+    run(&mut rib, vec![msg]);
+    rib.install_snapshot(Some(origin_data(64511)));
+    let name = "198.51.100.0/24";
+    let (_, out) = own(&mut rib, true, &[name]);
+    assert_eq!(exports(out, 1)[0].announce[0].prefixes, [p(name)]);
+    assert_eq!(rib.summary().rpki.unwrap().own_examples[0].prefix, p(name));
+    rib.install_snapshot(Some(origin_data(LOCAL_ASN)));
+    assert_eq!(rib.summary().rpki.unwrap().invalid_own, 0);
+    rib.install_snapshot(Some(origin_data(64511)));
+    own(&mut rib, false, &[name]);
+    assert_eq!(rib.summary().rpki.unwrap().invalid_own, 0);
 }

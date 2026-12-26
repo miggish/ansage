@@ -9,5 +9,5 @@ cargo cyclonedx --format json --spec-version 1.6 --describe binaries --target "$
 jq -e '
     walk(if type == "string" then sub("^path[+]file://.*/crates/"; "workspace:") else . end)
     | select(.bomFormat == "CycloneDX" and .metadata.component.name == "ansage")
-    | select(any(.components[]; .name == "ansage-bgp") and any(.components[]; .name == "ansage-netlink"))
+    | select(any(.components[]; .name == "ansage-bgp") and any(.components[]; .name == "ansage-netlink") and any(.components[]; .name == "ansage-rtr"))
 ' crates/ansage/ansage_bin.cdx.json >"ansage-$arch-linux-musl.cdx.json"

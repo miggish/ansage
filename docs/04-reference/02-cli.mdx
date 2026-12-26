@@ -46,6 +46,11 @@ Exits 1 with the reason if the file is invalid. It also reads `password_file`s.
 
 ### `ansage show summary`
 
+With `[rpki]`, check the cache source, serial, time to expiry and VRP counts here.
+`retained` means the last complete data set is still in use while the source
+is out of sync. With no data, origins are `not-found` and `reject-invalid`
+allows them through to the import policy.
+
 Active leases appear below the announced prefixes, for example
 `Lease: 192.0.2.0/24 (27s remaining)`. The JSON view includes the same
 lease information as the HTTP summary. With `announce_managed`, a line such as
@@ -98,6 +103,13 @@ prefixes`. See [Transit and filters](/docs/guides/transit#what-a-neighbor-gets).
 *  192.0.2.0/24        local      -            (empty)  igp     -           -    -
 *  198.51.100.0/24     10.0.0.1   10.0.0.1     64501    igp     -           -    -
 ```
+
+With RPKI enabled, routes show `valid`, `invalid` or `not-found`. Use an exact
+prefix such as `ansage show rib 198.51.100.0/24` to see the origin AS and
+covering records. Retained rejections appear separately from candidates.
+Address lookups still match only prefixes in the RIB. A `rejected` event
+in `history` or `watch` keeps the evidence from the import decision even if
+the cache has changed since then.
 
 ### `ansage show fib`
 
@@ -286,6 +298,10 @@ What ansage does with one route, step by step: import, best path, kernel, and th
 every configured neighbor, each with its reason. Changes nothing. See
 [Test and shadow test](/docs/guides/test).
 
+With an RPKI policy, the `RPKI` line and JSON field `rpki` show the
+validation state of the tested route or the best learned route. Offline
+tests have no cache data and use `not-found`.
+
 | Option | Meaning |
 |---|---|
 | `TARGET` | with `--from`: the prefix of the route to test; without: a prefix, or an address (the longest prefix containing it), whose current route is shown |
@@ -309,6 +325,11 @@ Import  rejected: no rule of the import filter matches (filter from-customer)
 ## Config and restarts
 
 ### `ansage doctor [--json]`
+
+With RPKI configured, missing data, a source that is out of sync, and invalid
+own prefixes fail the health check. An invalid own prefix stays announced.
+Check its origin AS and prefix length against the listed authorizations.
+Rejected inputs alone do not fail the check.
 
 Checks whether enabled peers are Established, have RIB state and have
 finished initial export. It reports prefix-limit teardown and, with
@@ -359,6 +380,7 @@ Collected: 9/9 sections
 | `neighbors` | Session state, last errors, counters and route counts |
 | `kernel_routes` | The status of `[kernel]` and its next hops |
 | `reload` | The outcome of the last reload |
+| `rpki_rejections` | With RPKI, entries with validation evidence among the newest 32 rejections |
 | `events` | The newest 200 events about sessions and own prefixes |
 
 A section that cannot be collected is null, and `unavailable` says why. The others are still
@@ -398,7 +420,8 @@ With `--dry-run`, validate and display the plan without applying it.
 The JSON plan lists `added`, `removed`, `updated` and `restarted` neighbors,
 `announce` and `withdraw` prefixes, prefixes that become health-managed in
 `managed` (omitted when there are none) and any changes to kernel settings,
-`max_prefix_restart`, `drain_time` or `history`.
+`max_prefix_restart`, `drain_time`, `rpki` or `history`. `rpki_dropped` names the RPKI cache
+whose data would be dropped because it is no longer configured.
 
 Without `--dry-run`, the daemon re-reads the config and applies the changes.
 
@@ -428,6 +451,7 @@ time.
 | JSON field | |
 | --- | --- |
 | `id` | for `ansage reload --expect` |
+| `rpki_snapshot` | cache address and serial used for the preview, omitted without cache data |
 | `now` | when the preview began, in milliseconds since 1970 |
 | `plan` | what `ansage reload --dry-run --json` prints |
 | `neighbors` | one entry per neighbor, removed ones last, see below |

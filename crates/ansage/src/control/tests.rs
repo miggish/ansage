@@ -47,6 +47,11 @@ struct Server {
 /// A context over a running RIB with neighbors 1 and 2; keep the sender
 /// and the reporters alive while it is used.
 fn context() -> (Arc<Context>, mpsc::Sender<RibMsg>, Vec<status::Reporter>) {
+    context_with(|_| {})
+}
+fn context_with(
+    setup: impl FnOnce(&mut Rib),
+) -> (Arc<Context>, mpsc::Sender<RibMsg>, Vec<status::Reporter>) {
     let log = Log::new(100, 100);
     let mut rib = Rib::new(RibConfig {
         local_asn: 64500,
@@ -56,6 +61,7 @@ fn context() -> (Arc<Context>, mpsc::Sender<RibMsg>, Vec<status::Reporter>) {
         peers: HashMap::from([(1, PeerSettings::default()), (2, PeerSettings::default())]),
         install_families: [false, false],
     });
+    setup(&mut rib);
     rib.attach_log(log.clone());
     let (rib_tx, rib_rx) = mpsc::channel(16);
     tokio::spawn(rib::run(rib, rib_rx));
@@ -1199,4 +1205,62 @@ async fn the_config_path_is_absolute() {
     let reply = answer::answer(&ctx, super::proto::Request::Config).await;
     let expected = std::env::current_dir().unwrap().join("ansage.toml");
     assert_eq!(reply.unwrap()["path"], expected.to_str().unwrap());
+}
+
+#[tokio::test]
+async fn rpki_http_and_doctor_follow_the_data_in_use() {
+    use ansage_rtr::{session::Update as Records, table::VrpTable, wire::Vrp};
+    let source = "127.0.0.1:3323".parse().unwrap();
+    let vrp = Vrp {
+        prefix: "192.0.2.0/24".parse().unwrap(),
+        max_len: 24,
+        asn: 64511,
+    };
+    let table = VrpTable::default()
+        .apply(Records::Full(vec![vrp]))
+        .unwrap()
+        .0;
+    let (health, rx) = watch::channel((vec![source], Some(source)));
+    let (data, snapshots) = watch::channel(Some(crate::rpki::Data {
+        source,
+        serial: 123,
+        expires: std::time::Instant::now() + Duration::from_secs(300),
+        table: table.into(),
+    }));
+    let (ctx, _rib, _reporters) = context_with(|rib| {
+        rib.health = Some(rx);
+        rib.snapshots = Some(snapshots);
+    });
+    let listener = crate::http::bind("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let task = tokio::spawn(crate::http::run(listener, ctx.clone(), shutdown_rx));
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+    let (_, body) = http(addr, &get("/api/summary")).await;
+    let json = serde_json::from_str::<Value>(&body).unwrap();
+    assert_eq!(json["rpki"]["invalid_own"], 1);
+    assert_eq!(json["rpki"]["serial"], 123);
+    let (_, body) = http(addr, &get("/api/rib?prefix=192.0.2.0%2F24")).await;
+    let route = &serde_json::from_str::<Value>(&body).unwrap()["routes"][0];
+    assert_eq!(route["best"], true);
+    assert_eq!(route["rpki"]["state"], "invalid");
+    let (_, metrics) = http(addr, &get("/metrics")).await;
+    assert!(metrics.contains("ansage_rpki_invalid_own 1"));
+    assert!(metrics.contains("ansage_rpki_cache_synced 1"));
+    assert!(metrics.contains(r#"ansage_rpki_retained{state="not-found"} 0"#));
+    assert!(!metrics.contains("127.0.0.1:3323"));
+    health.send_replace((vec![source], None));
+    let doctor = diagnostics::doctor(&ctx, &ctx.peers()).await.unwrap();
+    assert!(doctor["issues"].to_string().contains("retained data"));
+    assert!(doctor["issues"].to_string().contains("remain announced"));
+    data.send_replace(None);
+    let doctor = diagnostics::doctor(&ctx, &ctx.peers()).await.unwrap();
+    assert!(doctor["issues"].to_string().contains("no data"));
+    assert_eq!(doctor["rpki"]["invalid_own"], 0);
+    let (_, metrics) = http(addr, &get("/metrics")).await;
+    assert!(metrics.contains("ansage_rpki_data_available 0"));
+    shutdown.send(true).unwrap();
+    task.await.unwrap();
 }

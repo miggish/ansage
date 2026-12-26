@@ -20,6 +20,7 @@ const FIRST_ROUTES: Duration = Duration::from_secs(60);
 
 /// What a neighbor sent on this session, since its import policy last
 /// changed. Repeated routes count again.
+#[derive(Clone)]
 pub(super) struct Offered {
     since: Instant,
     pub(super) accepted: u64,

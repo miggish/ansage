@@ -28,7 +28,11 @@ use crate::{
 impl Daemon {
     pub(super) fn prepare_reload(&self) -> Result<(Config, Plan), String> {
         let new = Config::load(&self.path).map_err(|err| err.to_string())?;
-        let plan = plan(&self.config, &new)?;
+        let mut plan = plan(&self.config, &new)?;
+        if let Some(rpki) = &plan.rpki {
+            let kept = |source: &SocketAddr| rpki.caches.contains(source);
+            plan.rpki_dropped = self.rpki.source().filter(|source| !kept(source));
+        }
         let added_count = plan.added.len();
         if !plan.is_empty() && usize::from(self.next_id) + added_count >= usize::from(SourceId::MAX)
         {
@@ -211,6 +215,9 @@ impl Daemon {
             }
             let families = RibMsg::InstallFamilies(kernel.install_families());
             let _ = self.rib.send(families).await;
+        }
+        if let Some(rpki) = &plan.rpki {
+            self.rpki.configure(rpki.caches.clone()).await;
         }
         if let Some(history) = &plan.history {
             self.log.set_limits(history.events, history.route_events);
@@ -556,9 +563,12 @@ async fn restore(daemon: &mut Daemon, previous: Config) -> Result<Plan, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::sync::mpsc;
+    use tokio::{net::TcpListener, sync::mpsc};
 
-    use crate::daemon::{Exit, recovery::Store};
+    use crate::{
+        daemon::{Exit, recovery::Store},
+        rpki::Rpki,
+    };
 
     fn missing_peers(name: &str) -> (Daemon, mpsc::Receiver<RibMsg>) {
         let root = std::env::temp_dir().join(format!("ansage-{name}-{}", std::process::id()));
@@ -599,6 +609,7 @@ asn=64502",
             next_id: 2,
             rib,
             fib: None,
+            rpki: Rpki::start(Vec::new()),
             listeners: Vec::new(),
             listen_neighbors: crate::peer::listen::neighbors(Vec::new()),
             handles: Default::default(),
@@ -713,6 +724,54 @@ asn=64502",
     }
 
     #[tokio::test]
+    async fn a_rollback_goes_back_to_the_rpki_caches_from_before() {
+        let (mut daemon, _rx) = missing_peers("rpki");
+        daemon.recovery = None;
+        daemon.stopped.clear();
+        let (old, new) = (
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        );
+        let write = |daemon: &Daemon, cache: &TcpListener| {
+            let cache = cache.local_addr().unwrap();
+            let base = "asn=64500\nrouter_id='192.0.2.1'\n[rpki]\ncaches=";
+            std::fs::write(&daemon.path, format!("{base}['{cache}']\n")).unwrap();
+        };
+        async fn connected(cache: &TcpListener) -> tokio::net::TcpStream {
+            let accept = tokio::time::timeout(Duration::from_secs(5), cache.accept());
+            accept.await.unwrap().unwrap().0
+        }
+        let mut reloads = Reloads::default();
+        write(&daemon, &old);
+        reloads
+            .dispatch(&mut daemon, ReloadAction::Apply { expect: None })
+            .await
+            .unwrap();
+        connected(&old).await;
+
+        write(&daemon, &new);
+        let trial = ReloadAction::Timed {
+            seconds: 30u32.try_into().unwrap(),
+            expect: None,
+        };
+        let reply = reloads.dispatch(&mut daemon, trial).await.unwrap();
+        let addr = new.local_addr().unwrap().to_string();
+        assert_eq!(reply["rpki"]["caches"], json!([addr]));
+        // No data was in use.
+        assert!(reply.get("rpki_dropped").is_none());
+        let mut trial = connected(&new).await;
+
+        reloads.expire(&mut daemon).await;
+        assert_eq!(reloads.outcome, Some("timed_out_rolled_back"));
+        connected(&old).await;
+        let mut sent = Vec::new();
+        let closed = tokio::io::AsyncReadExt::read_to_end(&mut trial, &mut sent);
+        let closed = tokio::time::timeout(Duration::from_secs(5), closed).await;
+        assert!(closed.is_ok(), "still connected to the cache of the trial");
+        std::fs::remove_dir_all(daemon.path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
     async fn failed_timed_apply_reports_recovery_result() {
         let base = "asn = 64500\nrouter_id = '192.0.2.1'\n";
         let path =
@@ -733,6 +792,7 @@ asn=64502",
                 next_id: 0,
                 rib,
                 fib: None,
+                rpki: Rpki::start(Vec::new()),
                 listeners: Vec::new(),
                 listen_neighbors: crate::peer::listen::neighbors(Vec::new()),
                 handles: Default::default(),

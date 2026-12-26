@@ -224,9 +224,11 @@ impl Rib {
             self.log.record(Some(prefix), None, data);
             if announce {
                 self.insert_own(prefix);
+                self.validation.check_own(prefix, self.config.local_asn);
                 self.config.announce.push(prefix);
             } else {
                 self.withdraw(LOCAL, prefix, "withdrawn");
+                self.validation.forget_own(prefix);
                 self.config.announce.retain(|p| *p != prefix);
             }
             change.changed.push(prefix);

@@ -35,6 +35,10 @@ pub fn rejected(rule: Option<usize>, direction: &str) -> &'static str {
 }
 
 impl Filter {
+    pub fn uses_rpki(&self) -> bool {
+        self.rules.iter().any(|r| r.rpki.is_some())
+    }
+
     /// The first rule that matches `route`, by index.
     pub fn first_match(&self, route: &RouteView) -> Option<usize> {
         self.rules.iter().position(|rule| matches(rule, route))
@@ -140,6 +144,7 @@ pub enum Source {
 /// out on.
 #[derive(Debug, Clone, Copy)]
 pub struct RouteView<'a> {
+    pub rpki: crate::config::OriginState,
     pub prefix: Prefix,
     pub source: Source,
     pub attrs: &'a [PathAttr],
@@ -157,8 +162,12 @@ fn as_path(attrs: &[PathAttr]) -> Option<&AsPath> {
 /// The AS that originated the route: the last AS of a trailing
 /// AS_SEQUENCE (none after an AS_SET), ours for an empty path.
 fn origin_as(route: &RouteView) -> Option<u32> {
-    match as_path(route.attrs).and_then(|p| p.segments.last()) {
-        None => Some(route.local_asn),
+    route_origin(route.attrs, route.local_asn)
+}
+
+pub(crate) fn route_origin(attrs: &[PathAttr], local_asn: u32) -> Option<u32> {
+    match as_path(attrs).and_then(|p| p.segments.last()) {
+        None => Some(local_asn),
         Some(segment) if segment.kind == SegmentType::Sequence => segment.asns.last().copied(),
         Some(_) => None,
     }
@@ -195,6 +204,9 @@ fn source_matches(rule: &Rule, source: Source) -> bool {
         Source::Own => (true, None, None),
         Source::Learned { addr, role, .. } => (false, role, Some(addr)),
     };
+    if own && rule.rpki.is_some() {
+        return false;
+    }
     if let Some(source) = rule.source
         && (source == RouteSource::Own) != own
     {
@@ -211,6 +223,9 @@ pub fn prefix_matches(rule: &Rule, prefix: &Prefix) -> bool {
 }
 
 fn attributes_match(rule: &Rule, route: &RouteView) -> bool {
+    if rule.rpki.is_some_and(|s| s != route.rpki) {
+        return false;
+    }
     if !rule.origin_as.is_empty() && !origin_as(route).is_some_and(|a| rule.origin_as.contains(&a))
     {
         return false;

@@ -20,6 +20,23 @@ carry `neighbor` (address:port) and mostly `asn`.
 | `ansage_rib_prefixes` | gauge | `family` | prefixes in the RIB |
 | `ansage_rib_attribute_sets` | gauge | | distinct path attribute sets in the RIB |
 
+## RPKI
+
+These gauges appear when RPKI is configured and the RIB answered.
+Alert on `ansage_rpki_cache_synced == 0` to catch a lost connection
+before the last complete data set expires.
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `ansage_rpki_data_available` | | 1 while a complete data set is in use, including a retained one |
+| `ansage_rpki_cache_synced` | | 1 while the source connection is synchronized |
+| `ansage_rpki_expires_in_seconds` | | seconds until expiry, 0 with no data |
+| `ansage_rpki_vrps` | `family` | validated ROA payloads in use for `ipv4` or `ipv6` |
+| `ansage_rpki_rechecking` | | 1 while applying a snapshot change |
+| `ansage_rpki_retained` | `state` | inputs kept for import revalidation, including rejects, by `valid`, `invalid` or `not-found` |
+| `ansage_rpki_rejected` | | retained inputs rejected by origin policy or a filter using RPKI |
+| `ansage_rpki_invalid_own` | | invalid own prefixes still announced |
+
 ## Neighbors
 
 | Metric | Type | Labels | Meaning |

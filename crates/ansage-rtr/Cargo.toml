@@ -1,0 +1,16 @@
+[package]
+name = "ansage-rtr"
+description = "RPKI to Router protocol (RFC 8210, RFC 6810): messages and a sans-I/O client session"
+readme = "README.md"
+keywords = ["rpki", "rtr", "bgp", "routing"]
+categories = ["network-programming", "parser-implementations"]
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ansage-bgp.workspace = true
+bytes.workspace = true
+thiserror.workspace = true

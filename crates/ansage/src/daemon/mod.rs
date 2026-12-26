@@ -33,7 +33,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::config::Config;
@@ -55,6 +55,7 @@ use crate::{
         status::{PeerHandle, Timestamp},
     },
     rib::{self, Rib, RibConfig, RibMsg, SourceId},
+    rpki::Rpki,
 };
 use peer::Peer;
 use reload::Reloads;
@@ -93,6 +94,7 @@ pub struct Daemon {
     log: Log,
     disk: Option<Disk>,
     fib: Option<FibHandle>,
+    rpki: Rpki,
     listeners: Vec<Arc<TcpListener>>,
     listen_neighbors: listen::Neighbors,
     /// What the control socket shows.
@@ -136,15 +138,38 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
     if config.history.persist && disk.is_none() {
         warn!("{NOT_SAVED}");
     }
+    let wait = Duration::from_secs(
+        config
+            .rpki
+            .as_ref()
+            .map_or(0, |r| u64::from(r.startup_wait)),
+    );
     // Before any session: missing rights end the start here.
     let fib = match &config.kernel {
-        Some(kernel) => Some(fib::start(kernel.into(), rib_tx.downgrade(), log.clone())?),
+        Some(kernel) => Some(fib::start(
+            kernel.into(),
+            rib_tx.downgrade(),
+            log.clone(),
+            wait,
+        )?),
         None => None,
     };
     let mut table = Rib::new(RibConfig::new(&config));
     table.attach_log(log.clone());
     if let Some(fib) = &fib {
         table.attach_fib(fib.sender());
+    }
+    let mut rpki = Rpki::start(
+        config
+            .rpki
+            .as_ref()
+            .map(|r| r.caches.clone())
+            .unwrap_or_default(),
+    );
+    table.health = Some(rpki.health.clone());
+    table.snapshots = Some(rpki.snapshots());
+    if !wait.is_zero() {
+        table.startup = rpki.first_sync().map(|rx| (Instant::now() + wait, rx));
     }
     let rib = tokio::spawn(rib::run(table, rib_rx).instrument(info_span!("rib")));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -166,6 +191,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         log,
         disk: disk.clone(),
         fib,
+        rpki,
         listeners,
         listen_neighbors: listen::neighbors(Vec::new()),
         handles: Arc::default(),
@@ -270,6 +296,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         fib.stop(false).await;
     }
     daemon.stop_all(exit).await;
+    daemon.rpki.stop().await;
     let _ = shutdown_tx.send(true);
     if let Some(listener) = listener {
         let _ = listener.await;

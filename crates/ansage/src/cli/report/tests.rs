@@ -357,6 +357,8 @@ fn anonymized_reports_name_no_network_and_keep_what_belongs_together() {
         announce_managed = ['8.8.4.0/24']
         listen = ['8.8.4.4:179', '[2a02:1234::4]:179']
         metrics_listen = '8.8.4.4:9100'
+ [rpki]
+ caches = ['8.8.8.8:3323','[2a02:1234::4]:3323']
         [filter.telekom]
         [[filter.telekom.rule]]
         from_neighbor = ['8.8.8.8']
@@ -384,10 +386,18 @@ fn anonymized_reports_name_no_network_and_keep_what_belongs_together() {
     let config = serde_json::to_value(config).unwrap();
     let messages = json!({"open": 1, "update": 1, "notification": 0, "keepalive": 1,
         "route_refresh": 0});
+    let evidence = json!({"state":"invalid","origin_asn":6939,"covering":1,"vrps":[{"prefix":"8.8.0.0/16","asn":3320,"max_len":24}]});
     let (mut report, missing) = collect(Some(&path), true, Timestamp(0), |request| {
         Ok(match request {
             Request::Config => json!({"path": path, "config": config}),
             Request::Summary => json!({
+                "rpki": {
+                    "caches": ["8.8.8.8:3323", "[2a02:1234::4]:3323"], "source": "8.8.8.8:3323",
+                    "serial": 1, "synced": true, "expires_in_seconds": 90, "vrps_ipv4": 1,
+                    "vrps_ipv6": 0, "rechecking": false, "invalid_own": 0, "own_examples": [],
+                    "retained_valid": 0, "retained_invalid": 1, "retained_not_found": 0,
+                    "rejected": 1, "examples": [{"prefix": "8.8.4.0/24", "neighbor_id": 1, "evidence": evidence}]
+                },
                 "version": "0.9.0", "asn": 3320, "router_id": "8.8.4.4", "started": 1, "now": 2,
                 "rib": {"prefixes_ipv4": 1, "prefixes_ipv6": 1, "attr_sets": 1},
                 "announce": ["8.8.0.0/16", "2a02:1234::/32"],
@@ -430,6 +440,12 @@ fn anonymized_reports_name_no_network_and_keep_what_belongs_together() {
             }),
             Request::ReloadStatus => json!({"outcome": "none", "remaining_seconds": null,
                 "error": null, "disk": "in_sync", "recovery": "disabled"}),
+            Request::History(req) if req.kinds == [Kind::Rejected] => {
+                json!({"started":1,"now":2,"more":false,"events":[
+                    {"seq":3,"at":1,"type":"rejected","rpki":evidence,"reason":"SECRET"},
+                    {"seq":4,"at":1,"type":"rejected"}
+                ]})
+            }
             Request::History(_) => json!({"started": 1, "now": 2, "more": false, "events": [
                 {"seq": 1, "at": 1, "type": "neighbor", "neighbor": "8.8.8.8", "state": "Idle"},
                 {"seq": 2, "at": 1, "type": "announce", "prefix": "8.8.4.0/24"},
@@ -440,6 +456,7 @@ fn anonymized_reports_name_no_network_and_keep_what_belongs_together() {
     std::fs::remove_file(&path).unwrap();
     assert!(missing.is_empty(), "{missing:?}");
 
+    assert_eq!(report.section_count(), 10);
     let plain = serde_json::to_value(&report).unwrap();
     assert_eq!(plain["anonymized"], false);
     report.anonymize(&mut Anonymizer::with_key([3; 32]));
@@ -459,6 +476,15 @@ fn anonymized_reports_name_no_network_and_keep_what_belongs_together() {
     assert_eq!(config["announce"], summary["announce"]);
     let neighbor = &config["neighbor"][0];
     let address = neighbor["address"].as_str().unwrap();
+    assert_eq!(config["rpki"]["caches"], summary["rpki"]["caches"]);
+    assert_eq!(summary["rpki"]["source"], format!("{address}:3323"));
+    assert_eq!(s["rpki_rejections"].as_array().unwrap().len(), 1);
+    assert!(!text.contains("SECRET"));
+    let evidence = &s["rpki_rejections"][0]["rpki"];
+    assert_eq!(evidence, &summary["rpki"]["examples"][0]["evidence"]);
+    assert_eq!(evidence["origin_asn"], neighbor["asn"]);
+    assert_eq!(evidence["vrps"][0]["asn"], config["asn"]);
+    assert_eq!(evidence["vrps"][0]["prefix"], config["announce"][0]);
     let status = &s["neighbors"][0];
     assert_eq!(status["neighbor"]["address"], format!("{address}:179"));
     assert_eq!(status["status"]["session"]["asn"], neighbor["asn"]);

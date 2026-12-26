@@ -351,6 +351,9 @@ fn why(step: &Value) -> String {
 /// The text form of a `test` reply.
 pub fn trace(v: &Value) -> String {
     let mut out = String::new();
+    if let Some(state) = v["rpki"].as_str() {
+        let _ = writeln!(out, "RPKI    {state}");
+    }
     let prefix = show::text(&v["prefix"]);
     let routes = show::list(&v["routes"]);
     if let Some(tested) = v["tested"].as_object() {
@@ -361,6 +364,9 @@ pub fn trace(v: &Value) -> String {
             show::text(&tested["source"])
         );
         let _ = writeln!(out, "        {}", route_line(&tested));
+        if tested["rpki"]["covering"].as_u64().unwrap_or_default() > 0 {
+            let _ = writeln!(out, "        {}", show::evidence(&tested["rpki"]));
+        }
         let import = &v["import"];
         let mut line = why(import);
         if !line.starts_with("accepted") && !line.starts_with("rejected") {

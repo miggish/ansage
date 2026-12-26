@@ -366,3 +366,15 @@ Hints, if routes are missing:
 "
     );
 }
+
+#[test]
+fn rejected_inputs_are_explained_outside_the_route_table() {
+    let reply = json!({"routes":[],"rejected":[{"prefix":"2001:db8::/48","neighbor_id":2,
+ "evidence":{"state":"invalid","origin_asn":64501,"covering":1,
+ "vrps":[{"prefix":"2001:db8::/32","max_len":48,"asn":64502}]}}]});
+    let text = rib(&reply);
+    assert!(text.contains("Rejected 2001:db8::/48 peer 2"));
+    assert!(text.contains("invalid origin AS64501"));
+    assert!(text.contains("2001:db8::/32 max 48 AS64502"));
+    assert!(text.contains("No routes."));
+}

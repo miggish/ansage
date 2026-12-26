@@ -27,6 +27,23 @@ description: The RFCs ansage implements, and what it deliberately leaves out.
 | [6608](https://www.rfc-editor.org/rfc/rfc6608) | Subcodes for BGP FSM errors | |
 | [1997](https://www.rfc-editor.org/rfc/rfc1997), [8092](https://www.rfc-editor.org/rfc/rfc8092) | Communities, large communities | shown in `ansage show rib`, matched and set by filters; NO_EXPORT and NO_ADVERTISE are honored |
 
+## RPKI origin validation
+
+| RFC | What | In ansage |
+|---|---|---|
+| [6811](https://www.rfc-editor.org/rfc/rfc6811), [8481](https://www.rfc-editor.org/rfc/rfc8481) | Origin validation | IPv4 and IPv6, explicit policy for learned routes, warnings for invalid local announcements |
+| [8210](https://www.rfc-editor.org/rfc/rfc8210), [6810](https://www.rfc-editor.org/rfc/rfc6810) | RPKI to Router | RTR version 1 with fallback to version 0 over plain TCP |
+| [9324](https://www.rfc-editor.org/rfc/rfc9324) | Revalidation | keep inputs rejected by origin policy and recheck locally on data changes |
+
+Before the first sync, connection failures and a cache reporting no data
+start a short retry interval of about two seconds. It doubles up to ten
+minutes with jitter so a cache starting alongside ansage can become ready
+during the startup wait. This differs from the initial 600-second retry
+recommended in [RFC 8210 section 6](https://www.rfc-editor.org/rfc/rfc8210#section-6).
+
+Ansage does not validate BGPsec paths or send origin validation state
+to neighbors. See the [RPKI guide](/docs/guides/rpki).
+
 ## Transport and security
 
 | RFC | What | In ansage |
@@ -41,4 +58,4 @@ description: The RFCs ansage implements, and what it deliberately leaves out.
 - Enhanced route refresh (RFC 7313), outbound route filtering (ORF, RFC 5291), ADD-PATH, BFD, TCP-AO.
 - With `[kernel]`: routes whose next hop is of the other family (RFC 8950) are not installed.
 
-The protocol code is the `ansage-bgp` crate, see [Crates](/docs/development/crates).
+The protocol crates are `ansage-bgp` and `ansage-rtr`. See [Crates](/docs/development/crates).

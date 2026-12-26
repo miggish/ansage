@@ -26,12 +26,20 @@ podman is refused: it puts a macvlan network without a parent on the host's LAN 
 networks are internal macvlan networks on a Docker dummy link, so nothing reaches the host's LAN.
 </Callout>
 
+The V scenarios also need Go 1.24 or newer. The runner builds
+[StayRTR](https://github.com/bgp/stayrtr) v0.6.4 once on the host with
+`go install` into `target/e2e`. The first build needs access to Go modules.
+Each copy runs its own caches on `rogue` with local JSON records. No live
+validator or external routing data is involved.
+
 ## Running
 
 ```sh
 just e2e-up          # build ansage + the rogue peer, start the copies
 just e2e             # default tier
-just e2e-full        # everything (~5.5 min on 4 copies)
+just e2e-full        # everything, including the 600 s RTR expiry
+just e2e V1 V2 V4    # origin changes, failover, restart and late cache
+just e2e V3          # real expiry and recovery
 just e2e F4 R        # single scenarios or groups
 test/e2e/run.sh -l   # list the scenarios
 just e2e-sh r1       # shell in a container (copy 1)

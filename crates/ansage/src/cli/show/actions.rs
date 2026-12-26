@@ -89,6 +89,27 @@ pub fn reload(v: &Value, preview: bool) -> String {
     if !v["kernel"].is_null() {
         let _ = writeln!(out, "Kernel settings {}", v["kernel"]);
     }
+    if let Some(caches) = v["rpki"]["caches"].as_array() {
+        if caches.is_empty() {
+            out.push_str("RPKI turned off\n");
+        } else {
+            let items: Vec<String> = caches.iter().map(text).collect();
+            let _ = writeln!(out, "RPKI caches: {}", items.join(", "));
+            let _ = writeln!(
+                out,
+                "RPKI startup_wait: {} s (from the next start)",
+                v["rpki"]["startup_wait"]
+            );
+        }
+    }
+    if !v["rpki_dropped"].is_null() {
+        let _ = writeln!(
+            out,
+            "RPKI data of {} is dropped at once. To keep validating, add the new cache first and \
+             remove this one in a later reload",
+            text(&v["rpki_dropped"])
+        );
+    }
     if !v["history"].is_null() {
         let _ = writeln!(out, "History settings {}", v["history"]);
     }
@@ -157,6 +178,7 @@ pub fn doctor(v: &Value) -> String {
         "{} peers, {} disabled, {} IPv4 and {} IPv6 prefixes\n",
         v["peers"], v["disabled"], v["rib"]["prefixes_ipv4"], v["rib"]["prefixes_ipv6"]
     );
+    super::rpki(&mut out, &v["rpki"]);
     if v["healthy"] == true {
         out.push_str("All checks passed\n");
     }

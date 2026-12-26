@@ -14,6 +14,7 @@ pub fn rib(v: &Value) -> String {
     if let Some(neighbor) = sent_to {
         let _ = writeln!(out, "Sent to {neighbor}: {} prefixes", text(&v["total"]));
     }
+    super::examples(&mut out, "Rejected", &v["rejected"]);
     if routes.is_empty() {
         out.push_str("No routes.\n");
     } else {
@@ -23,7 +24,11 @@ pub fn rib(v: &Value) -> String {
             "SOURCE",
             "NEXT HOP",
             "AS PATH",
-            "ORIGIN",
+            if routes.iter().any(|r| r["rpki"].is_object()) {
+                "ORIGIN / RPKI"
+            } else {
+                "ORIGIN"
+            },
             "LOCAL PREF",
             "MED",
             "COMMUNITIES",
@@ -51,7 +56,11 @@ pub fn rib(v: &Value) -> String {
                 },
                 next_hop,
                 as_path(&r["as_path"]),
-                text(&r["origin"]),
+                if r["rpki"].is_null() {
+                    text(&r["origin"])
+                } else {
+                    format!("{} / {}", text(&r["origin"]), text(&r["rpki"]["state"]))
+                },
                 text(&r["local_pref"]),
                 text(&r["med"]),
                 if communities.is_empty() {
@@ -62,6 +71,16 @@ pub fn rib(v: &Value) -> String {
             ]);
         }
         out.push_str(&table.render());
+        if v["total"].is_null() {
+            for route in routes.iter().filter(|r| r["rpki"].is_object()) {
+                let _ = writeln!(
+                    out,
+                    "{}  {}",
+                    text(&route["source"]),
+                    super::evidence(&route["rpki"])
+                );
+            }
+        }
     }
     if let Some(prefix) = routes.first().map(|r| text(&r["prefix"]))
         && v["total"].is_null()

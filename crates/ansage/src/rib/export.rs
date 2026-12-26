@@ -332,6 +332,9 @@ impl Rib {
             return Decision::no("came from this neighbor");
         }
         let own = best.source == LOCAL;
+        if !own && self.startup.is_some() {
+            return Decision::no("waiting for RPKI cache data");
+        }
         let filter = match &settings.export {
             Export::None => return Decision::no("export none"),
             Export::Own if !own => return Decision::no("export own: a learned route"),
@@ -351,6 +354,9 @@ impl Rib {
         let mut rule = None;
         if let Some(filter) = filter {
             let view = RouteView {
+                rpki: self
+                    .validation
+                    .state(prefix, policy::route_origin(&attrs, local_asn)),
                 prefix,
                 source,
                 attrs: &attrs,
@@ -501,7 +507,8 @@ impl Rib {
             }
         }
         let state = self.peers.get_mut(&peer).expect("checked");
-        if state.out.dirty.is_empty() && !state.out.eor_pending.is_empty() {
+        if self.startup.is_none() && state.out.dirty.is_empty() && !state.out.eor_pending.is_empty()
+        {
             batch.end_of_rib = std::mem::take(&mut state.out.eor_pending);
         }
         warn_missing_next_hops(state);

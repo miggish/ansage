@@ -14,7 +14,7 @@ use bytes::{Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    control::proto::{PeerAction, Segment, segments},
+    control::proto::{Evidence, PeerAction, Segment, segments},
     peer::status::Timestamp,
     rib::{LOCAL, SourceId},
 };
@@ -206,6 +206,7 @@ pub enum Data {
     Learned(Option<Attrs>),
     Lost(&'static str),
     Rejected {
+        rpki: Option<Evidence>,
         reason: &'static str,
         /// The filter rule that decided, from 0.
         rule: Option<usize>,
@@ -273,6 +274,8 @@ impl Event {
 /// An event as `ansage watch --json` prints it.
 #[derive(Debug, Clone, Serialize)]
 pub struct EventJson {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpki: Option<Evidence>,
     pub seq: u64,
     pub at: Timestamp,
     #[serde(rename = "type")]
@@ -375,6 +378,10 @@ impl EventJson {
             _ => (None, None),
         };
         let mut json = Self {
+            rpki: match &event.data {
+                Data::Rejected { rpki, .. } => rpki.clone(),
+                _ => None,
+            },
             seq: event.seq,
             at: event.at,
             kind: event.data.kind(),

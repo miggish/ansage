@@ -13,7 +13,7 @@ use crate::anonymize::{Anonymize, Anonymizer, anonymize};
 
 use super::{
     Action, Community, Config, ExportPolicy, Family, Filter, History, ImportPolicy, Kernel,
-    LargeCommunityValue, Neighbor, NeighborRole, PrefixRange, RouteSource, Rule,
+    LargeCommunityValue, Neighbor, NeighborRole, PrefixRange, RouteSource, Rpki, Rule,
 };
 
 /// Stands for a value that was set and is not shown.
@@ -53,6 +53,8 @@ pub struct SharedConfig {
     drain_time: u64,
     metrics_listen: Option<SocketAddr>,
     kernel: Option<SharedKernel>,
+    /// Missing in reports before 0.10.
+    rpki: Option<SharedRpki>,
     history: SharedHistory,
     #[serde(rename = "neighbor")]
     neighbors: Vec<SharedNeighbor>,
@@ -67,6 +69,12 @@ enum SocketPath {
     Default,
     Off,
     Custom,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SharedRpki {
+    caches: Vec<SocketAddr>,
+    startup_wait: u16,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -99,6 +107,8 @@ struct SharedNeighbor {
     next_hop_ipv6_link_local: Option<Ipv6Addr>,
     extended_next_hop: bool,
     import: ImportPolicy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rpki: Option<super::OriginPolicy>,
     max_prefixes_ipv4: Option<u32>,
     max_prefixes_ipv6: Option<u32>,
     export: ExportPolicy,
@@ -122,6 +132,8 @@ struct SharedRule {
     from_neighbor: Vec<IpAddr>,
     prefixes: Vec<Written<PrefixRange>>,
     origin_as: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rpki: Option<super::OriginState>,
     as_path_contains: Vec<u32>,
     as_path_max_len: Option<u32>,
     communities: Vec<Written<Community>>,
@@ -143,6 +155,7 @@ anonymize!(SharedConfig {
         announce_managed,
         listen,
         metrics_listen,
+        rpki,
         neighbors,
         filters
     ],
@@ -161,6 +174,12 @@ anonymize!(SharedConfig {
     ],
 });
 
+anonymize!(SharedRpki {
+    replace: [caches],
+    asn: [],
+    keep: [startup_wait],
+});
+
 anonymize!(SharedNeighbor {
     replace: [
         address,
@@ -176,6 +195,7 @@ anonymize!(SharedNeighbor {
         hold_time,
         description,
         extended_next_hop,
+        rpki,
         max_prefixes_ipv4,
         max_prefixes_ipv6,
         role,
@@ -206,6 +226,7 @@ anonymize!(SharedRule {
     asn: [origin_as, as_path_contains],
     keep: [
         source,
+        rpki,
         from_role,
         as_path_max_len,
         action,
@@ -255,6 +276,7 @@ impl From<&Config> for SharedConfig {
             drain_time,
             metrics_listen,
             kernel,
+            rpki,
             history,
             neighbors,
             filters,
@@ -281,6 +303,7 @@ impl From<&Config> for SharedConfig {
             drain_time: *drain_time,
             metrics_listen: *metrics_listen,
             kernel: kernel.as_ref().map(Into::into),
+            rpki: rpki.as_ref().map(Into::into),
             history: history.into(),
             neighbors: neighbors.iter().map(Into::into).collect(),
             filters: filters
@@ -289,6 +312,19 @@ impl From<&Config> for SharedConfig {
                     (name.clone(), rules.iter().map(Into::into).collect())
                 })
                 .collect(),
+        }
+    }
+}
+
+impl From<&Rpki> for SharedRpki {
+    fn from(rpki: &Rpki) -> Self {
+        let Rpki {
+            caches,
+            startup_wait,
+        } = rpki;
+        Self {
+            caches: caches.clone(),
+            startup_wait: *startup_wait,
         }
     }
 }
@@ -344,6 +380,7 @@ impl From<&Neighbor> for SharedNeighbor {
             next_hop_ipv6_link_local,
             extended_next_hop,
             import,
+            rpki,
             max_prefixes_ipv4,
             max_prefixes_ipv6,
             export,
@@ -370,6 +407,7 @@ impl From<&Neighbor> for SharedNeighbor {
             next_hop_ipv6_link_local: *next_hop_ipv6_link_local,
             extended_next_hop: *extended_next_hop,
             import: import.clone(),
+            rpki: *rpki,
             max_prefixes_ipv4: *max_prefixes_ipv4,
             max_prefixes_ipv6: *max_prefixes_ipv6,
             export: export.clone(),
@@ -400,6 +438,7 @@ impl From<&Rule> for SharedRule {
             from_neighbor,
             prefixes,
             origin_as,
+            rpki,
             as_path_contains,
             as_path_max_len,
             communities,
@@ -419,6 +458,7 @@ impl From<&Rule> for SharedRule {
             from_neighbor: from_neighbor.clone(),
             prefixes: written(prefixes),
             origin_as: origin_as.clone(),
+            rpki: *rpki,
             as_path_contains: as_path_contains.clone(),
             as_path_max_len: *as_path_max_len,
             communities: written(communities),
