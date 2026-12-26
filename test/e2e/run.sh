@@ -259,6 +259,14 @@ if [ "$LIST" = 1 ]; then
     exit 0
 fi
 
+# Only RTR scenarios need Go. Build once outside the isolated networks.
+for id in "${SCN_IDS[@]}"; do
+    [[ $id =~ ^V[0-9]+$ ]] && selected "$id" || continue
+    RTR_BIN="$E2E_DIR/../../target/e2e/stayrtr"
+    GOBIN="${RTR_BIN%/*}" CGO_ENABLED=0 go install github.com/bgp/stayrtr/cmd/stayrtr@v0.6.4 || exit 2
+    break
+done
+
 # One scenario with its invariant check, on the current copy. Prints the
 # result line and appends "STATUS ID SECONDS COPY" to RUN_DIR/results.
 run_scenario() {
@@ -324,6 +332,11 @@ ordered_ids() {
     last=$(ls -t "$E2E_DIR"/out/*/durations 2>/dev/null | grep -v "^$RUN_DIR/" | head -n 1)
     for id in "${SCN_IDS[@]}"; do
         selected "$id" || continue
+        # The real expiry timer takes at least ten minutes. Start it first.
+        if [ "$id" = V3 ]; then
+            printf 'V3\t600\n'
+            continue
+        fi
         printf '%s\t%s\n' "$id" "$(awk -F'\t' -v i="$id" '$1 == i { d = $2 } END { print d == "" ? 30 : d }' "${last:-/dev/null}")"
     done | sort -t$'\t' -k2,2 -rn | cut -f1
 }

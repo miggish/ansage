@@ -32,7 +32,7 @@ use crate::{
     },
     control::{
         NO_KERNEL, TOO_MANY,
-        proto::{HistoryRequest, Request},
+        proto::{Authorization, Evidence, HistoryRequest, OriginCheck, Request, RpkiStatus},
     },
     history::{Kind, time},
     output::{errln, out, outln},
@@ -86,6 +86,8 @@ struct Sections {
     kernel_routes: Option<KernelRoutes>,
     reload: Option<Reload>,
     events: Option<Events>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rpki_rejections: Option<Vec<Event>>,
 }
 
 #[derive(Serialize)]
@@ -118,6 +120,8 @@ struct System {
 
 #[derive(Serialize, Deserialize)]
 struct Summary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rpki: Option<RpkiStatus>,
     #[serde(skip_serializing)]
     version: Checked<Release>,
     asn: u32,
@@ -373,6 +377,8 @@ struct Events {
 #[derive(Serialize, Deserialize)]
 struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
+    rpki: Option<Evidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<u64>,
@@ -419,7 +425,8 @@ anonymize!(Sections {
         doctor,
         neighbors,
         kernel_routes,
-        events
+        events,
+        rpki_rejections
     ],
     asn: [],
     keep: [system, reload],
@@ -431,8 +438,49 @@ anonymize!(OnDisk {
     keep: [source, is_daemons_file, problem],
 });
 
+anonymize!(RpkiStatus {
+    replace: [caches, source, examples, own_examples],
+    asn: [],
+    keep: [
+        synced,
+        serial,
+        expires_in_seconds,
+        vrps_ipv4,
+        vrps_ipv6,
+        rechecking,
+        retained_valid,
+        retained_invalid,
+        retained_not_found,
+        rejected,
+        invalid_own
+    ]
+});
+anonymize!(OriginCheck {
+    replace: [prefix, evidence],
+    asn: [],
+    keep: [neighbor_id]
+});
+anonymize!(Authorization {
+    replace: [prefix],
+    asn: [asn],
+    keep: [max_len]
+});
+impl Anonymize for Evidence {
+    fn anonymize(&mut self, with: &mut Anonymizer) {
+        let Self {
+            state: _,
+            origin_asn,
+            covering: _,
+            vrps,
+        } = self;
+        if let Some(asn) = origin_asn {
+            with.as_numbers(asn);
+        }
+        vrps.anonymize(with);
+    }
+}
 anonymize!(Summary {
-    replace: [router_id, announce, leases, managed, drained_prefixes],
+    replace: [rpki, router_id, announce, leases, managed, drained_prefixes],
     asn: [asn],
     keep: [version, started, now, rib, drained],
 });
@@ -550,7 +598,7 @@ anonymize!(Events {
 });
 
 anonymize!(Event {
-    replace: [prefix, neighbor],
+    replace: [rpki, prefix, neighbor],
     asn: [],
     keep: [
         seq,
@@ -762,7 +810,7 @@ fn collect(
             Request::ReloadStatus,
             events,
         ],
-        ask,
+        &ask,
     );
 
     /// Apart, so that the path is known even if the config is not.
@@ -799,7 +847,30 @@ fn collect(
         kernel_routes: missing.keep("kernel_routes", kernel),
         reload: missing.keep("reload", read(reload)),
         events: missing.keep("events", read(events)),
+        rpki_rejections: None,
     };
+    // A burst of rejected routes must not crowd session events out of the
+    // report.
+    if sections.summary.as_ref().is_some_and(|s| s.rpki.is_some()) {
+        let [answer] = ask_all(
+            [Request::History(HistoryRequest {
+                kinds: vec![Kind::Rejected],
+                limit: Some(32),
+                ..HistoryRequest::default()
+            })],
+            &ask,
+        );
+        sections.rpki_rejections =
+            missing
+                .keep("rpki_rejections", read::<Events>(answer))
+                .map(|events| {
+                    events
+                        .events
+                        .into_iter()
+                        .filter(|e| e.kind == Some(Kind::Rejected) && e.rpki.is_some())
+                        .collect()
+                });
+    }
     if let Some(KernelRoutes::On(status)) = &mut sections.kernel_routes {
         let (known, other): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut status.errors)
             .into_iter()
@@ -809,7 +880,12 @@ fn collect(
             status.errors.insert(REMOVED.into(), other.values().sum());
         }
     }
-    for event in sections.events.iter_mut().flat_map(|e| &mut e.events) {
+    for event in sections
+        .events
+        .iter_mut()
+        .flat_map(|e| &mut e.events)
+        .chain(sections.rpki_rejections.iter_mut().flatten())
+    {
         // Also an operator can write "stopped".
         if !event.is_session() && event.reason.is_some() {
             event.reason = Some(Checked::removed());
@@ -863,8 +939,19 @@ fn system() -> System {
     }
 }
 
-/// How many sections a report can have.
+/// Sections present even without RPKI.
 const SECTIONS: usize = 9;
+
+impl Report {
+    fn section_count(&self) -> usize {
+        // The rejection sample is only requested with RPKI enabled.
+        SECTIONS
+            + usize::from(
+                self.sections.rpki_rejections.is_some()
+                    || self.unavailable.contains_key("rpki_rejections"),
+            )
+    }
+}
 
 /// The socket to ask. An invalid config must not stop the report, it can be
 /// the problem; but another ansage than the one meant would mislead.
@@ -940,10 +1027,8 @@ pub fn run(
         }
     }
     // With --json, stdout is the report.
-    errln!(
-        "Collected: {}/{SECTIONS} sections",
-        SECTIONS - missing.len()
-    );
+    let total = report.section_count();
+    errln!("Collected: {}/{total} sections", total - missing.len());
     // Without a daemon most have the same error.
     let mut by_error: Vec<(&str, Vec<&str>)> = Vec::new();
     for (name, err) in &missing {

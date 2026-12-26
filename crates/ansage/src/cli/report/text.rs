@@ -259,6 +259,7 @@ fn notification(text: &str) -> Option<String> {
 
 /// A line of `issues` in the reply to `doctor`.
 pub enum Issue {
+    Rpki(&'static str),
     Kernel { failed: u64, unresolved: u64 },
     Neighbor(SocketAddr, &'static str),
 }
@@ -278,6 +279,15 @@ impl FromStr for Issue {
     type Err = ();
 
     fn from_str(text: &str) -> Result<Self, ()> {
+        for issue in [
+            "RPKI has no data. Origins are not-found and reject-invalid allows them",
+            "RPKI cache disconnected. Using retained data until expiry",
+            "RPKI invalid own prefixes remain announced",
+        ] {
+            if issue == text {
+                return Ok(Self::Rpki(issue));
+            }
+        }
         let kernel = || {
             let (failed, unresolved) = text
                 .strip_prefix("Kernel routes failed ")?
@@ -299,6 +309,7 @@ impl FromStr for Issue {
 impl Display for Issue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Rpki(issue) => f.write_str(issue),
             Self::Kernel { failed, unresolved } => {
                 write!(f, "Kernel routes failed {failed}, unresolved {unresolved}")
             }
@@ -310,7 +321,7 @@ impl Display for Issue {
 impl Anonymize for Issue {
     fn anonymize(&mut self, with: &mut Anonymizer) {
         match self {
-            Self::Kernel { .. } => {}
+            Self::Rpki(_) | Self::Kernel { .. } => {}
             Self::Neighbor(address, _) => address.anonymize(with),
         }
     }

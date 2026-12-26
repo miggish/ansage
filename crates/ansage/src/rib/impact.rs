@@ -96,6 +96,7 @@ pub struct TargetNeighbor {
 /// The parts of the reply (`control::proto::ImpactReply`) that the RIB knows.
 #[derive(Debug)]
 pub struct Impact {
+    pub rpki_snapshot: Option<String>,
     pub neighbors: Vec<NeighborImpact>,
     /// Our own prefixes, before or after the reload.
     pub own: Vec<OwnImpact>,
@@ -223,6 +224,8 @@ impl RouteDiff {
 /// A preview in progress.
 #[derive(Debug)]
 pub struct Run {
+    generation: u64,
+    pub snapshot_changed: bool,
     target: Target,
     /// None before the first step.
     prefixes: Option<Vec<Prefix>>,
@@ -240,6 +243,8 @@ impl Run {
         let count = target.neighbors.len();
         Self {
             target,
+            generation: 0,
+            snapshot_changed: false,
             prefixes: None,
             next: 0,
             before: ChangedMeanwhile::default(),
@@ -410,6 +415,7 @@ impl Rib {
             _ if new.import == Import::None => (Stored::Removed, Vec::new()),
             (Unchanged, _) => (Stored::Kept, Vec::new()),
             (Added, _) | (_, None) => (Stored::Unknown, any()),
+            (_, Some(old)) if old.reject_invalid != new.reject_invalid => (Stored::Unknown, any()),
             _ if other => (Stored::Unknown, any()),
             (_, Some(old)) => {
                 let stored = if old.import == new.import {
@@ -476,6 +482,15 @@ impl Rib {
     /// result.
     pub(super) fn impact_step(&mut self, run: &mut Run, limit: Duration) {
         let started = Instant::now();
+        // The candidates themselves can change with the snapshot. Do not
+        // combine two generations, even when a cache reuses a serial.
+        if self.validation.busy()
+            || (run.prefixes.is_some() && run.generation != self.validation.generation)
+        {
+            run.snapshot_changed = true;
+            return;
+        }
+        run.generation = self.validation.generation;
         let plan = self.plan_impact(&run.target);
         if run.prefixes.is_none() {
             run.before = self.changes;
@@ -505,6 +520,12 @@ impl Rib {
             .iter()
             .copied()
             .chain(default_routes())
+            .chain(
+                self.validation
+                    .routes
+                    .iter()
+                    .filter_map(|(&(_, p), r)| r.rejected.then_some(p)),
+            )
             .filter(|p| self.routes(*p).is_empty())
             .collect();
         prefixes.extend(extra);
@@ -522,7 +543,17 @@ impl Rib {
         // another one.
         let mut after = Vec::with_capacity(routes.len() + 1);
         let mut unknown: Vec<&Planned> = Vec::new();
-        for &route in &routes {
+        // A retained reject might be the only input for its prefix. Its
+        // attributes are the original input and never a current candidate.
+        let retained = plan.neighbors.iter().filter_map(|n| {
+            let input = self.validation.routes.get(&(n.peer, prefix))?;
+            (input.rejected && matches!(n.stored, Stored::Refiltered(..))).then_some(Route {
+                source: n.peer,
+                attrs: input.attrs,
+            })
+        });
+        let inputs: Vec<_> = routes.iter().copied().chain(retained).collect();
+        for route in inputs {
             if route.source == LOCAL {
                 if !plan.withdraw.contains(&prefix) {
                     after.push(route);
@@ -536,20 +567,41 @@ impl Rib {
             };
             let from = &plan.neighbors[n];
             let received = &mut run.receives[n];
-            received.now += 1;
+            let original = self.validation.routes.get(&(route.source, prefix));
+            if !original.is_some_and(|input| input.rejected) {
+                received.now += 1;
+            }
             let refiltered = match &from.stored {
                 Stored::Kept => Refiltered::Same,
                 Stored::Removed => Refiltered::Rejected,
                 Stored::Unknown => Refiltered::Unknown,
                 Stored::Refiltered(old, new) => {
-                    let attrs = self.pool.attrs(route.attrs);
+                    let attrs = self
+                        .pool
+                        .attrs(original.map_or(route.attrs, |input| input.attrs));
                     let view = RouteView {
+                        rpki: self
+                            .validation
+                            .state(prefix, policy::route_origin(&attrs, self.config.local_asn)),
                         prefix,
                         source: self.policy_source(route.source),
                         attrs: &attrs,
                         local_asn: self.config.local_asn,
                     };
-                    refilter(old, new, &view, from.source)
+                    if from.settings.reject_invalid
+                        && view.rpki == crate::config::OriginState::Invalid
+                    {
+                        Refiltered::Rejected
+                    } else if original.is_some() {
+                        // Undoing a previous rewrite is unnecessary when we
+                        // have the exact input to the old filter.
+                        match refilter(&Import::All, new, &view, from.source) {
+                            Refiltered::Same => Refiltered::Changed(attrs),
+                            result => result,
+                        }
+                    } else {
+                        refilter(old, new, &view, from.source)
+                    }
                 }
             };
             match refiltered {
@@ -580,7 +632,9 @@ impl Rib {
             });
         }
         for from in plan.neighbors.iter().filter(|n| !n.more.is_empty()) {
-            if !routes.iter().any(|r| r.source == from.peer) && from.may_send(&prefix) {
+            let known = self.validation.routes.contains_key(&(from.peer, prefix))
+                && matches!(from.stored, Stored::Refiltered(..));
+            if !known && !routes.iter().any(|r| r.source == from.peer) && from.may_send(&prefix) {
                 unknown.push(from);
             }
         }
@@ -762,6 +816,10 @@ impl Rib {
             .collect();
         let own: Vec<OwnImpact> = std::mem::take(&mut run.own).into_values().collect();
         Impact {
+            rpki_snapshot: self
+                .validation
+                .snapshot
+                .map(|(addr, serial)| format!("{addr} serial {serial}")),
             warnings: warnings(&neighbors, &own),
             neighbors,
             own,

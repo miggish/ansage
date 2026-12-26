@@ -126,6 +126,9 @@ pub fn impact(v: &Value) -> String {
         text(&v["id"]),
         time::format(Timestamp(number(&v["now"])))
     );
+    if let Some(snapshot) = v["rpki_snapshot"].as_str() {
+        let _ = writeln!(out, "RPKI data from {snapshot}");
+    }
     let plan = reload(&v["plan"], true);
     // The first line says the same as ours.
     let plan = plan.split_once('\n').map_or(

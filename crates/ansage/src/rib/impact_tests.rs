@@ -620,6 +620,9 @@ fn random_filter(random: &mut Random) -> std::sync::Arc<Filter> {
         "prefixes = ['192.0.2.0/24', '2001:db8:1::/48']\n",
         "prefixes = ['198.51.100.0/24', '2001:db8::/32 le 48']\n",
         "origin_as = [65001]\n",
+        "rpki = 'valid'\n",
+        "rpki = 'invalid'\n",
+        "rpki = 'not-found'\n",
         "as_path_max_len = 2\n",
         "communities = ['64500:1']\n",
         "communities = ['64500:2']\nprefixes = ['0.0.0.0/0 le 32']\n",
@@ -742,6 +745,10 @@ fn previews_come_true() {
             .map(|&id| (id, random_settings(&mut random, id)))
             .collect();
         let mut rib = rib(&old, &[PREFIXES[0]]);
+        if seed % 2 == 0 {
+            rib.install_snapshot(Some(super::tests::origin_data(65001)));
+            rib.revalidate();
+        }
         for id in ids {
             up(&mut rib, id, true);
         }
@@ -856,4 +863,48 @@ fn unused_prefix_kinds_stay_ordered() {
     // Examples are the lowest prefixes, IPv4 first.
     let v6 = Prefix::V6(Prefix6::new("2001:db8::".parse().unwrap(), 32).unwrap());
     assert!(p("255.0.0.0/8") < v6);
+}
+
+#[test]
+fn preview_refilters_retained_rejects_and_names_the_cache() {
+    let mut from = settings(
+        1,
+        NeighborRole::Provider,
+        Import::Filter(filter("[[rule]]\nrpki='valid'\naction='accept'")),
+        Export::Own,
+    );
+    let mut rib = rib(&[(1, from.clone())], &[]);
+    up(&mut rib, 1, true);
+    rib.install_snapshot(Some(super::tests::origin_data(64503)));
+    rib.revalidate();
+    let prefix = p("198.51.100.0/24");
+    route(&mut rib, 1, prefix, &[64501], &[]);
+    assert_eq!(rib.route_count(&prefix), 0);
+    from.import = Import::Filter(filter("[[rule]]\nrpki='invalid'\naction='accept'"));
+    let result = preview(
+        &mut rib,
+        target(vec![neighbor(1, NeighborChange::Updated, from)]),
+    );
+    let receives = &result.neighbors[0].receives;
+    assert_eq!((receives.now, receives.after), (0, 1));
+    assert_eq!(
+        result.rpki_snapshot.as_deref(),
+        Some("127.0.0.1:3323 serial 1")
+    );
+    assert_eq!(rib.route_count(&prefix), 0);
+}
+
+#[test]
+fn preview_refuses_to_mix_cache_generations() {
+    let mut rib = rib(&[], &[]);
+    for i in 0..96 {
+        rib.insert_own(p(&format!("192.0.2.{i}/32")));
+    }
+    let mut run = Run::new(target(vec![]));
+    rib.impact_step(&mut run, Duration::ZERO);
+    assert!(run.result().is_none());
+    rib.install_snapshot(Some(super::tests::origin_data(64501)));
+    rib.impact_step(&mut run, Duration::ZERO);
+    assert!(run.snapshot_changed);
+    assert!(run.result().is_none());
 }

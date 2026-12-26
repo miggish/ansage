@@ -88,7 +88,12 @@ pub fn plan(old: &Config, new: &Config) -> Result<Plan, String> {
         let key = n.socket_addr();
         match old.neighbors.iter().find(|o| o.socket_addr() == key) {
             None => plan.added.push(key),
-            Some(o) if old.session(o) != new.session(n) => plan.restarted.push(key),
+            Some(o)
+                if old.session(o) != new.session(n)
+                    || tracks_inputs(old, o) != tracks_inputs(new, n) =>
+            {
+                plan.restarted.push(key)
+            }
             Some(o) if o == n && !filters_changed(old, new, n) => {}
             Some(o) => {
                 // None of these needs the session: `install` only changes
@@ -156,6 +161,12 @@ pub fn plan(old: &Config, new: &Config) -> Result<Plan, String> {
         plan.history = Some(new.history);
     }
     Ok(plan)
+}
+
+// Crossing this boundary needs a complete set of original inputs or must
+// discard a retained set, including any stale routes.
+fn tracks_inputs(config: &Config, n: &Neighbor) -> bool {
+    matches!(&n.import, ImportPolicy::Filter(name) if config.filters.get(name).is_some_and(|f| f.rules.iter().any(|r| r.rpki.is_some())))
 }
 
 /// A filter `n` uses is defined differently in `new`.
@@ -233,6 +244,24 @@ mod tests {
             assert_eq!(p.rpki.unwrap().caches.len(), caches);
         }
         assert!(plan(&two, &two).unwrap().is_empty());
+    }
+
+    #[test]
+    fn changes_to_rpki_input_retention_reconnect_only_the_affected_peer() {
+        let text = BASE.replace(
+            "description = \"r1\"",
+            "description = \"r1\"\nimport = 'in'",
+        );
+        let base = format!(
+            "{text}\n[rpki]\ncaches=['127.0.0.1:3323']\n[[filter.in.rule]]\naction='accept'\n"
+        );
+        let old = parse(&base);
+        let valid = parse(&format!("{base}rpki='valid'\n"));
+        let invalid = parse(&format!("{base}rpki='invalid'\n"));
+        for (a, b) in [(&old, &valid), (&valid, &old)] {
+            assert_eq!(plan(a, b).unwrap().restarted, [addr("10.0.0.1")]);
+        }
+        assert_eq!(plan(&valid, &invalid).unwrap().updated, [addr("10.0.0.1")]);
     }
 
     #[test]

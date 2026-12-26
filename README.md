@@ -53,6 +53,7 @@ The installer needs Linux with systemd on x86_64 or aarch64. ansage also runs
 - **[Drain](https://ansage.sh/docs/guides/drain):** Move traffic away before maintenance, for all routes or a single prefix.
 - **[Upgrade](https://ansage.sh/docs/guides/upgrades):** Replace the binary without dropping routes, using Graceful Restart.
 - **[Filter](https://ansage.sh/docs/guides/transit):** Block route leaks with filters and BGP roles, and [test](https://ansage.sh/docs/guides/test) what happens to a route.
+- **[Validate](https://ansage.sh/docs/guides/rpki):** Check route origins against RPKI and choose which neighbors reject invalid origins.
 - **[Route](https://ansage.sh/docs/guides/kernel-routes):** Install the best learned routes in the Linux routing table.
 - **[Monitor](https://ansage.sh/docs/guides/metrics-api):** Use Prometheus metrics, a JSON API and live events.
 - **[Look back](https://ansage.sh/docs/reference/cli#events):** See what happened to a route and why, live or afterwards.

@@ -48,6 +48,8 @@ function tomlType(type) {
 	if (inner === "ExportPolicy") return '"own" | "none" | filter name';
 	if (inner === "NeighborRole")
 		return '"provider" | "customer" | "peer" | "rs"';
+	if (inner === "OriginPolicy") return '"reject-invalid"';
+	if (inner === "OriginState") return '"valid" | "invalid" | "not-found"';
 	if (inner === "RouteSource") return '"own" | "learned"';
 	if (inner === "Action") return '"accept" | "reject"';
 	return "string";

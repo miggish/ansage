@@ -24,6 +24,9 @@ pub(super) async fn impact(ctx: &Context) -> Result<serde_json::Value, String> {
     let impact = loop {
         let started = Instant::now();
         run = ask(ctx, |reply| Query::Impact { run, reply }).await?;
+        if run.snapshot_changed {
+            return Err("RPKI data changed during the preview, try again".into());
+        }
         if let Some(impact) = run.result() {
             break impact;
         }
@@ -35,6 +38,7 @@ pub(super) async fn impact(ctx: &Context) -> Result<serde_json::Value, String> {
         return Err("the configuration changed during the preview, try again".into());
     }
     json(ImpactReply {
+        rpki_snapshot: impact.rpki_snapshot,
         id,
         now,
         plan,

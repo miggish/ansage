@@ -173,6 +173,9 @@ fn event(v: &Value) -> String {
             line.push_str(&format!(", user {}", text(&v["user"])));
         }
     }
+    if !v["rpki"].is_null() {
+        line.push_str(&format!("  {}", super::show::evidence(&v["rpki"])));
+    }
     if !v["reason"].is_null() {
         line.push_str(&format!(": {}", text(&v["reason"])));
         if !v["rule"].is_null() {

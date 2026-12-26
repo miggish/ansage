@@ -132,6 +132,7 @@ Conditions; a rule matches when all its conditions hold, a list when any of its 
 | `from_role = ["customer"]` | learned from a neighbor with one of these roles |
 | `from_neighbor = ["10.0.1.2"]` | learned from one of these neighbor addresses |
 | `prefixes = ["10.0.0.0/8 le 24"]` | prefix ranges, see below |
+| `rpki = "valid"` | origin validation for learned routes. Also accepts `"invalid"` and `"not-found"`. Requires `[rpki]`. |
 | `origin_as = [64510]` | the last AS of the path (ours for our own prefixes) |
 | `as_path_contains = [64496]` | one of these AS numbers anywhere in the path |
 | `as_path_max_len = 50` | at most this many AS numbers in the path |
@@ -156,6 +157,33 @@ Prefix ranges are written like FRR and Cisco prefix lists:
 | `"10.0.0.0/8 le 24"` | inside 10.0.0.0/8, /8 to /24 |
 | `"10.0.0.0/8 ge 16"` | inside 10.0.0.0/8, /16 to /32 |
 | `"::/0 ge 49"` | any IPv6 prefix longer than /48 |
+
+With [RPKI origin validation](/docs/guides/rpki) configured, an import filter can prefer valid routes and still
+accept routes without a covering record. For example, assign this filter to
+a provider with `import = "from-provider"`.
+
+```toml
+[[filter.from-provider.rule]]
+rpki = "valid"
+action = "accept"
+local_pref = 150
+
+[[filter.from-provider.rule]]
+rpki = "not-found"
+action = "accept"
+```
+
+Invalid routes match neither rule, so the filter rejects them. Before the
+first cache response and after data expires, every route is `not-found`.
+If the neighbor has `rpki = "reject-invalid"`, invalid routes are rejected
+before any import rule runs.
+
+An import filter with an RPKI condition retains original inputs, including
+rejected routes. They count toward the neighbor's prefix limits. Cache
+changes can restore or withdraw routes without asking the neighbor to
+resend them. Export filters check learned routes from any neighbor. Own
+prefixes skip RPKI rules. Add an explicit `source = "own"` accept rule
+if the filter should export them.
 
 `ansage check` refuses filters that cannot work: an unknown name, `prepend` in an import filter,
 `local_pref` in an export filter, a rule that rejects and changes the route, and an export
@@ -203,5 +231,6 @@ To see why a route goes somewhere or not, before or after a change, use
 the session. A new export policy re-checks every route for that neighbor and sends the
 difference. A new import policy asks the neighbor to send its routes again (ROUTE-REFRESH,
 RFC 2918), so the new filter sees all of them; a neighbor without route refresh is reconnected
-instead (Cease / Other Configuration Change). `role` and `strict_role` are part of the OPEN: a
+instead (Cease / Other Configuration Change). Adding the first or removing
+the last RPKI condition in an import filter reconnects that neighbor. `role` and `strict_role` are part of the OPEN: a
 change reconnects the session.

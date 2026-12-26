@@ -179,12 +179,16 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Rpki {
     /// RTR caches such as Routinator, by IP address and port, e.g.
-    /// ["127.0.0.1:3323"]. The first one that works is used, the others
-    /// stand by. The connection is not encrypted: keep a cache on this host
-    /// or in a network you trust.
+    /// ["127.0.0.1:3323", "[::1]:3324"]. List at least one, in preference
+    /// order, without duplicates. Use a unicast address and nonzero port.
+    /// Only one complete data set is used at a time. If the connection
+    /// fails, that data stays in use until replacement or expiry.
+    /// RTR uses plain TCP. Keep the cache local or on a trusted network.
     pub caches: Vec<SocketAddr>,
-    /// Seconds after the start of ansage that learned routes wait for the
-    /// first complete data, at most 360. 0: do not wait.
+    /// Wait up to this many seconds for the first complete cache response
+    /// before exporting learned routes, sending End-of-RIB or updating the
+    /// kernel. Own prefixes go out immediately. Default 30, maximum 360.
+    /// Set to 0 to start without waiting. Cache retries continue either way.
     #[serde(default = "default_startup_wait")]
     pub startup_wait: u16,
 }
@@ -258,6 +262,12 @@ const MAX_SIZE_MB: std::ops::RangeInclusive<u32> = 10..=1000;
 /// the routing tasks wait to record new ones.
 const MAX_EVENTS: u32 = 1_000_000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OriginPolicy {
+    RejectInvalid,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Neighbor {
@@ -293,6 +303,11 @@ pub struct Neighbor {
     /// the name of a filter.
     #[serde(default)]
     pub import: ImportPolicy,
+    /// Set to "reject-invalid" to reject invalid origins before import.
+    /// Requires [rpki]. Routes without covering records still go through
+    /// import. Invalid routes count toward prefix limits and are checked
+    /// again when cache data changes. Changing this reconnects the session.
+    pub rpki: Option<OriginPolicy>,
     /// Close the session when the neighbor sends more IPv4 prefixes.
     pub max_prefixes_ipv4: Option<u32>,
     /// Close the session when the neighbor sends more IPv6 prefixes.
@@ -446,6 +461,25 @@ pub struct Filter {
     pub rules: Vec<Rule>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OriginState {
+    Valid,
+    Invalid,
+    NotFound,
+}
+
+impl From<ansage_rtr::table::Validity> for OriginState {
+    fn from(state: ansage_rtr::table::Validity) -> Self {
+        use ansage_rtr::table::Validity;
+        match state {
+            Validity::Valid => Self::Valid,
+            Validity::Invalid => Self::Invalid,
+            Validity::NotFound => Self::NotFound,
+        }
+    }
+}
+
 /// `[[filter.NAME.rule]]`: conditions (all given ones must hold; a list
 /// matches if any element does), then what happens to the route.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -466,6 +500,14 @@ pub struct Rule {
     /// The last AS in the AS path (who originated the route).
     #[serde(default)]
     pub origin_as: Vec<u32>,
+    /// Match a learned route whose origin is "valid", "invalid" or
+    /// "not-found". Requires [rpki]. Without cache data the result is
+    /// "not-found". Own prefixes skip rules with this condition.
+    /// Import filters using it retain rejected routes for re-evaluation.
+    /// These routes count toward the neighbor's prefix limits. Adding
+    /// the first or removing the last such condition in an import filter
+    /// reconnects the neighbor.
+    pub rpki: Option<OriginState>,
     /// One of these AS numbers anywhere in the AS path.
     #[serde(default)]
     pub as_path_contains: Vec<u32>,
@@ -1099,6 +1141,12 @@ impl Config {
             }
             for (i, rule) in filter.rules.iter().enumerate() {
                 let at = format!("filter {name:?} rule {}", i + 1);
+                if rule.rpki.is_some() && self.rpki.is_none() {
+                    return invalid(format!("{at}: rpki requires [rpki] caches"));
+                }
+                if rule.rpki.is_some() && rule.source == Some(RouteSource::Own) {
+                    return invalid(format!("{at}: rpki only matches learned routes"));
+                }
                 if rule.action == Action::Reject && rule.changes() {
                     return invalid(format!("{at}: a rejecting rule cannot change the route"));
                 }
@@ -1149,6 +1197,12 @@ impl Config {
                 ))
             })
         };
+        if n.rpki.is_some() && self.rpki.is_none() {
+            return invalid(format!(
+                "neighbor {}: rpki requires [rpki] caches",
+                n.address
+            ));
+        }
         if let ImportPolicy::Filter(name) = &n.import {
             let f = filter("import", name, "built in: none, all")?;
             if f.rules.iter().any(|r| r.prepend > 0) {
@@ -1255,6 +1309,38 @@ mod tests {
 
     fn neighbor_with(extra: &str) -> String {
         format!("{BASE}[[neighbor]]\naddress = \"192.0.2.2\"\nasn = 64501\n{extra}\n")
+    }
+
+    #[test]
+    fn filter_origin_conditions_require_caches_and_learned_routes() {
+        let rule = "[[filter.in.rule]]\nrpki='not-found'\naction='accept'\n";
+        let text = format!("{BASE}{rule}");
+        assert!(
+            parse(&text)
+                .unwrap_err()
+                .to_string()
+                .contains("requires [rpki]")
+        );
+        let text = format!("{text}[rpki]\ncaches=['127.0.0.1:3323']\n");
+        assert!(parse(&text).is_ok());
+        assert!(parse(&text.replace("not-found", "unknown")).is_err());
+        assert!(parse(&text.replace("action=", "source='own'\naction=")).is_err());
+    }
+
+    #[test]
+    fn neighbor_origin_policy_requires_a_cache() {
+        let n = "[[neighbor]]\naddress='192.0.2.2'\nasn=64501\nrpki='reject-invalid'\n";
+        assert!(
+            parse(&format!("{BASE}{n}"))
+                .unwrap_err()
+                .to_string()
+                .contains("requires [rpki]")
+        );
+        let text = format!("{BASE}{n}[rpki]\ncaches=['127.0.0.1:3323']\n");
+        let config = parse(&text).unwrap();
+        assert_eq!(config.neighbors[0].rpki, Some(OriginPolicy::RejectInvalid));
+        assert_eq!(config.neighbors[0].import, ImportPolicy::None);
+        assert!(parse(&text.replace("reject-invalid", "other")).is_err());
     }
 
     #[test]

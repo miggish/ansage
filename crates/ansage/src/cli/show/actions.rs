@@ -178,6 +178,7 @@ pub fn doctor(v: &Value) -> String {
         "{} peers, {} disabled, {} IPv4 and {} IPv6 prefixes\n",
         v["peers"], v["disabled"], v["rib"]["prefixes_ipv4"], v["rib"]["prefixes_ipv6"]
     );
+    super::rpki(&mut out, &v["rpki"]);
     if v["healthy"] == true {
         out.push_str("All checks passed\n");
     }

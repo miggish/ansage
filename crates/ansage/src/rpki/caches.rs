@@ -135,6 +135,13 @@ pub struct Caches {
 }
 
 impl Caches {
+    pub fn health(&self) -> (Vec<SocketAddr>, Option<SocketAddr>) {
+        (
+            self.list.iter().map(|c| c.addr).collect(),
+            self.list.iter().find(|c| c.synced()).map(|c| c.addr),
+        )
+    }
+
     pub fn source(&self) -> Option<SocketAddr> {
         self.data.as_ref().map(|d| d.source)
     }
@@ -158,9 +165,7 @@ impl Caches {
         }
     }
 
-    /// Does what is due at `now`. Call it after every other method, and at
-    /// [`Caches::next_deadline`].
-    pub fn advance(&mut self, now: Instant, out: &mut Vec<Command>) {
+    fn expire(&mut self, now: Instant, out: &mut Vec<Command>) {
         if self.data.as_ref().is_some_and(|d| d.expires <= now) {
             self.publish(None, out);
             for cache in &mut self.list {
@@ -172,6 +177,12 @@ impl Caches {
                 }
             }
         }
+    }
+
+    /// Does what is due at `now`. Call it after every other method, and at
+    /// [`Caches::next_deadline`].
+    pub fn advance(&mut self, now: Instant, out: &mut Vec<Command>) {
+        self.expire(now, out);
         let wanted = self.wanted();
         for cache in &mut self.list[wanted..] {
             if cache.trying() {
@@ -233,6 +244,9 @@ impl Caches {
     }
 
     pub fn synced(&mut self, id: ConnId, synced: Synced, now: Instant, out: &mut Vec<Command>) {
+        // The event and the expiry timer can be ready together. Drop
+        // connections using the expired base before looking up the sender.
+        self.expire(now, out);
         let Some(index) = self.find(id) else { return };
         for (i, cache) in self.list.iter_mut().enumerate() {
             if i == index {

@@ -76,7 +76,10 @@ impl Rib {
                 let _ = reply.send(self.adj_out(peer, afi, limit));
             }
             Query::Prefix { prefix, reply } => {
-                let _ = reply.send(self.candidates(prefix));
+                let _ = reply.send((
+                    self.candidates(prefix),
+                    self.validation.examples(Some(prefix)),
+                ));
             }
             Query::Longest { addr, reply } => {
                 let routes = self
@@ -154,6 +157,7 @@ impl Rib {
                     mp_next_hop = None;
                 }
                 RouteInfo {
+                    rpki: self.route_evidence(prefix, &attrs),
                     prefix,
                     source: super::LOCAL,
                     best: false,
@@ -243,6 +247,7 @@ impl Rib {
         }
         peers.sort_unstable_by_key(|p| p.peer);
         RibSummary {
+            rpki: self.rpki_status(),
             stats: self.stats(),
             own: self.config.announce.clone(),
             leases: self
@@ -268,11 +273,13 @@ impl Rib {
     }
 
     pub(super) fn route_info(&self, prefix: Prefix, route: Route, best: bool) -> RouteInfo {
+        let attrs = self.pool.attrs(route.attrs);
         RouteInfo {
+            rpki: self.route_evidence(prefix, &attrs),
             prefix,
             source: route.source,
             best,
-            attrs: self.pool.attrs(route.attrs),
+            attrs,
             mp_next_hop: self.pool.mp_next_hop(route.attrs).copied(),
             unreachable: self
                 .pool

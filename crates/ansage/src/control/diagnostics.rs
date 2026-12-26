@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use ansage_bgp::wire::{Afi, Prefix};
 use serde::Serialize;
 
-use super::{Context, answer::peer_rib, ask, ask_fib, json};
+use super::{Context, answer::peer_rib, ask, ask_fib, json, proto::RpkiStatus};
 use crate::{
     fib::FibQuery,
     peer::status::PeerHandle,
@@ -13,6 +13,8 @@ use crate::{
 
 #[derive(Serialize)]
 pub struct DoctorReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpki: Option<RpkiStatus>,
     pub healthy: bool,
     pub issues: Vec<String>,
     /// Not problems, but reasons why routes can be missing. They do not
@@ -58,6 +60,18 @@ pub(super) async fn doctor(
 ) -> Result<serde_json::Value, String> {
     let rib = ask(ctx, Query::Summary).await?;
     let mut issues = Vec::new();
+    if let Some(r) = &rib.rpki {
+        if r.source.is_none() {
+            issues.push(
+                "RPKI has no data. Origins are not-found and reject-invalid allows them".into(),
+            );
+        } else if !r.synced {
+            issues.push("RPKI cache disconnected. Using retained data until expiry".into());
+        }
+        if r.invalid_own > 0 {
+            issues.push("RPKI invalid own prefixes remain announced".into());
+        }
+    }
     let mut disabled = 0;
     for peer in peers {
         let status = peer.status.borrow();
@@ -96,6 +110,7 @@ pub(super) async fn doctor(
     };
     let hints = hints(peers, ask(ctx, Query::Hints).await?, &rib);
     json(DoctorReport {
+        rpki: rib.rpki,
         healthy: issues.is_empty(),
         issues,
         hints,
@@ -266,6 +281,7 @@ mod tests {
         let p = |s: &str| s.parse::<Prefix>().unwrap();
         let at = std::time::Instant::now();
         let mut rib = RibSummary {
+            rpki: None,
             stats: Stats::default(),
             own: Vec::new(),
             leases: Vec::new(),

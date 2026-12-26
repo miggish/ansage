@@ -217,6 +217,33 @@ fn data_expires_with_or_without_a_connection() {
 }
 
 #[test]
+fn expiry_wins_when_an_incremental_answer_and_timer_are_both_ready() {
+    for reconnect in [false, true] {
+        let mut lab = Lab::new(&[1]);
+        lab.synced(1, 1);
+        let expiry = lab.now + Duration::from_secs(7200);
+        let id = if reconnect {
+            lab.lost(1, 1);
+            assert_eq!(lab.after(600), ["#2 to 1 from 1"]);
+            2
+        } else {
+            1
+        };
+        // Deliver the answer before the supervisor polls its timer.
+        lab.now = expiry;
+        assert_eq!(
+            lab.synced(id, 2),
+            [
+                "no data".to_owned(),
+                format!("drop #{id}"),
+                format!("#{} to 1 v1", id + 1)
+            ]
+        );
+        assert_eq!(lab.caches.source(), None);
+    }
+}
+
+#[test]
 fn a_changed_session_voids_the_data_of_that_cache_only() {
     let changed = || End::Session(CloseReason::SessionChanged, None);
     let mut lab = Lab::new(&[1]);
@@ -507,4 +534,28 @@ async fn a_resumed_connection_builds_on_the_same_table() {
     let closed = CloseReason::ConnectionClosed;
     assert_eq!(end, End::Session(closed, Some(point(4))));
     soon(task).await.unwrap();
+}
+
+#[tokio::test]
+async fn startup_needs_a_complete_answer_or_removal_of_all_caches() {
+    for remove in [false, true] {
+        let cache = FakeCache::new().await;
+        let mut rpki = Rpki::start(vec![cache.addr()]);
+        let mut ready = rpki.first_sync().unwrap();
+        let mut session = cache.accept(V1, Pdu::ResetQuery).await;
+        let response = answer(64500, 1);
+        session.send(V1, &response[..2]).await;
+        assert!(matches!(
+            ready.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        if remove {
+            rpki.configure(Vec::new()).await;
+        } else {
+            session.send(V1, &response[2..]).await;
+        }
+        soon(ready).await.unwrap();
+        assert_eq!(rpki.source().is_none(), remove);
+        rpki.stop().await;
+    }
 }

@@ -51,6 +51,7 @@ pub struct TestRoute {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trace {
+    pub rpki: Option<crate::config::OriginState>,
     pub prefix: Prefix,
     /// The tested route as the neighbor sends it.
     pub tested: Option<RouteInfo>,
@@ -110,6 +111,19 @@ impl Rib {
         }
     }
 
+    pub(super) fn uses_rpki(&self) -> bool {
+        if let Some(h) = &self.health {
+            return self.validation.snapshot.is_some() || !h.borrow().0.is_empty();
+        }
+        // Offline policy tests have settings but no cache supervisor.
+        self.validation.snapshot.is_some()
+            || self.config.peers.values().any(|s| {
+                s.reject_invalid
+                    || s.rpki_filter()
+                    || matches!(&s.export, policy::Export::Filter(f) if f.uses_rpki())
+            })
+    }
+
     fn trace_existing(&self, prefix: Prefix) -> Trace {
         let best = self.best(prefix);
         let kernel = match best {
@@ -121,6 +135,12 @@ impl Rib {
             Some(route) => self.kernel_reason(prefix, route),
         };
         Trace {
+            rpki: best.filter(|_| self.uses_rpki()).map(|r| {
+                self.validation.state(
+                    prefix,
+                    policy::route_origin(&self.pool.attrs(r.attrs), self.config.local_asn),
+                )
+            }),
             prefix,
             tested: None,
             import: None,
@@ -145,6 +165,7 @@ impl Rib {
             .ok_or_else(|| format!("{from} is not a configured neighbor"))?;
         let (attrs, mp_next_hop) = self.test_attrs(&settings, prefix, &test)?;
         let tested = RouteInfo {
+            rpki: self.route_evidence(prefix, &attrs),
             prefix,
             source: peer,
             best: false,
@@ -152,7 +173,11 @@ impl Rib {
             mp_next_hop,
             unreachable: false,
         };
+        let rpki = self
+            .validation
+            .state(prefix, policy::route_origin(&attrs, self.config.local_asn));
         let mut trace = Trace {
+            rpki: self.uses_rpki().then_some(rpki),
             prefix,
             tested: Some(tested),
             import: None,
@@ -191,6 +216,10 @@ impl Rib {
                 return Ok(trace);
             }
         };
+        if settings.reject_invalid && rpki == crate::config::OriginState::Invalid {
+            trace.import = Some(rejected(super::validation::INVALID, None));
+            return Ok(trace);
+        }
         let (stored, import) = match &filter {
             None => (
                 stored,
@@ -203,6 +232,7 @@ impl Rib {
             ),
             Some(filter) => {
                 let view = RouteView {
+                    rpki,
                     prefix,
                     source: self.policy_source(peer),
                     attrs: &stored,

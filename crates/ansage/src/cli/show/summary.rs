@@ -35,6 +35,7 @@ pub fn summary(v: &Value) -> String {
             text(&lease["remaining_seconds"])
         );
     }
+    super::rpki(&mut out, &v["rpki"]);
     let managed = list(&v["managed"]);
     if !managed.is_empty() {
         let waiting: Vec<Value> = managed

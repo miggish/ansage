@@ -176,6 +176,16 @@ impl<P: Net> Nodes<P> {
         result
     }
 
+    fn sample(&self, prefix: P, limit: usize) -> (usize, Vec<Vrp>) {
+        let mut sample = Vec::new();
+        let mut count = 0;
+        for (p, entries) in self.covering(prefix) {
+            count += entries.len();
+            sample.extend(entries.iter().take(limit - sample.len()).map(|e| e.vrp(p)));
+        }
+        (count, sample)
+    }
+
     fn covering_vrps(&self, prefix: P) -> Vec<Vrp> {
         self.covering(prefix)
             .flat_map(|(p, entries)| entries.iter().map(move |e| e.vrp(p)))
@@ -253,6 +263,14 @@ impl VrpTable {
         }
     }
 
+    /// Count all covering records but materialize only the most specific few.
+    pub fn covering_sample(&self, prefix: &Prefix, limit: usize) -> (usize, Vec<Vrp>) {
+        match *prefix {
+            Prefix::V4(p) => self.v4.sample(p, limit),
+            Prefix::V6(p) => self.v6.sample(p, limit),
+        }
+    }
+
     /// The VRPs that decide about `prefix`, most specific first.
     pub fn covering(&self, prefix: &Prefix) -> Vec<Vrp> {
         match *prefix {
@@ -302,6 +320,17 @@ impl VrpTable {
             return Err(ApplyError::TooMany);
         }
         Ok((Self::new(&new), Affected(Self::new(&changed))))
+    }
+
+    /// Compare complete snapshots, including when a consumer skipped updates.
+    pub fn affected_by(&self, next: &Self) -> Affected {
+        let mut changed = Vec::new();
+        merge(self.iter(), next.iter(), |vrp, old, new| {
+            if old != new {
+                changed.push(vrp);
+            }
+        });
+        Affected(Self::new(&changed))
     }
 
     /// All VRPs after a full update, and those that differ.

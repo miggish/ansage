@@ -127,8 +127,14 @@ impl Rib {
                         .then(|| Attrs::of(&update.attrs, next_hop))
                         .flatten();
                     for prefix in prefixes {
-                        self.reject(peer, prefix, reason, None, attrs.clone());
+                        self.reject(peer, prefix, reason, None, attrs.clone(), None);
                     }
+                }
+                Ok(attrs)
+                    if self.peers[&peer].settings.reject_invalid
+                        || self.peers[&peer].settings.rpki_filter() =>
+                {
+                    self.validate_import(peer, &attrs, next_hop, prefixes);
                 }
                 Ok(attrs) => self.import(peer, &attrs, next_hop, prefixes),
             }
@@ -199,15 +205,18 @@ impl Rib {
     /// Runs `prefixes` with `attrs` from `peer` through its import policy:
     /// accepted routes go into the tables (changed by the rule that accepted
     /// them), rejected ones replace (withdraw) what the peer sent before.
-    fn import(
+    pub(super) fn import(
         &mut self,
         peer: SourceId,
         attrs: &[PathAttr],
         next_hop: Option<&NextHop>,
         prefixes: Vec<Prefix>,
     ) {
-        let state = &self.peers[&peer];
-        let Import::Filter(filter) = &state.settings.import else {
+        // A retained route can become usable while its session is down.
+        let Some(settings) = self.config.peers.get(&peer) else {
+            return;
+        };
+        let Import::Filter(filter) = &settings.import else {
             self.store(peer, attrs, next_hop, &prefixes);
             return;
         };
@@ -219,6 +228,9 @@ impl Rib {
         let mut rejected: Vec<(Prefix, Option<usize>)> = Vec::new();
         for prefix in prefixes {
             let view = RouteView {
+                rpki: self
+                    .validation
+                    .state(prefix, policy::route_origin(attrs, local_asn)),
                 prefix,
                 source,
                 attrs,
@@ -244,7 +256,30 @@ impl Rib {
             let shown = Attrs::of(attrs, next_hop);
             for (prefix, rule) in rejected {
                 let reason = policy::rejected(rule, "import");
-                self.reject(peer, prefix, reason, rule, shown.clone());
+                // Keep the original input even on implicit filter rejection.
+                let input = if filter.uses_rpki() {
+                    self.validation.remove((peer, prefix))
+                } else {
+                    None
+                };
+                self.reject(
+                    peer,
+                    prefix,
+                    reason,
+                    rule,
+                    shown.clone(),
+                    input.as_ref().map(|i| i.origin),
+                );
+                if let Some(mut input) = input {
+                    // An UPDATE may list the same prefix more than once.
+                    if !input.rejected
+                        && let Some(state) = self.peers.get_mut(&peer)
+                    {
+                        state.received[family_index(prefix.afi())] += 1;
+                    }
+                    input.rejected = true;
+                    self.validation.insert((peer, prefix), input);
+                }
             }
         }
         for (rule, prefixes) in accepted {
@@ -274,22 +309,24 @@ impl Rib {
                 warn!(peer, %err, routes = prefixes.len(), "cannot store routes");
                 self.too_long.insert(peer);
                 for &prefix in prefixes {
-                    self.reject(peer, prefix, TOO_LONG, None, None);
+                    self.reject(peer, prefix, TOO_LONG, None, None, None);
                 }
             }
         }
     }
 
     /// A route `peer` sent is not used, and replaces what it sent before.
-    fn reject(
+    pub(super) fn reject(
         &mut self,
         peer: SourceId,
         prefix: Prefix,
         reason: &'static str,
         rule: Option<usize>,
         attrs: Option<Attrs>,
+        validation_origin: Option<Option<u32>>,
     ) {
         let data = || Data::Rejected {
+            rpki: validation_origin.map(|origin| self.validation.evidence(prefix, origin)),
             reason,
             rule,
             attrs,
@@ -353,6 +390,14 @@ impl Rib {
 
     /// Removes the route of `peer`, if it has one.
     pub(super) fn withdraw(&mut self, peer: SourceId, prefix: Prefix, reason: &'static str) {
+        if let Some(old) = self.validation.remove((peer, prefix)) {
+            self.pool.release(old.attrs);
+            if old.rejected
+                && let Some(state) = self.peers.get_mut(&peer)
+            {
+                state.received[family_index(prefix.afi())] -= 1;
+            }
+        }
         if let Some(stale) = self.stale.get_mut(&peer) {
             stale.prefixes.remove(&prefix);
         }

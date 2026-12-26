@@ -17,6 +17,24 @@ copy of the control socket's answers. Nothing that changes state is reachable ov
 | `/api/history` | `prefix=P`, `neighbor=N`, `type=A,B`, `since=T`, `until=T`, `limit=N`, `before=NEXT` (all optional) | `ansage history ... --json`, without `user` |
 | `/api/events` | `history=1` and filters (optional) | Server-Sent Events, below |
 
+## Origin validation
+
+When RPKI is configured, `/api/summary` includes `rpki`. Its `caches` are in
+preference order. A null `source` means no data. If a source is present and
+`synced` is false, its data remains in use until expiry or replacement.
+`rechecking` marks a snapshot change still being applied. `rejected` counts
+retained inputs, including rejections by other rules in an import filter
+that uses RPKI. `retained_valid`, `retained_invalid` and `retained_not_found`
+count all inputs kept for import revalidation, including rejects. `invalid_own` counts invalid local announcements. The
+`examples` and `own_examples` arrays each contain up to eight entries.
+
+`/api/rib` adds `rpki` to routes. Exact prefix queries can also return up to
+eight retained inputs in `rejected`, separate from `routes`. Evidence on
+routes and on RPKI-related rejections in `/api/history` includes `state`,
+`origin_asn` (null for an indeterminate origin), the total `covering` count
+and up to three `vrps`, most specific first. Each VRP gives its `prefix`,
+`max_len` and `asn`. The sample can omit an authorizing record.
+
 ## Behavior
 
 - `GET` and `HEAD` only; other methods get `405`.

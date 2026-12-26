@@ -26,7 +26,8 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use caches::{Caches, Command, ConnId, Data, End};
+pub(crate) use caches::Data;
+use caches::{Caches, Command, ConnId, End};
 use connection::Event;
 
 /// Events of connections waiting for the task.
@@ -37,9 +38,12 @@ struct Configure {
     done: oneshot::Sender<()>,
 }
 
+pub(crate) type Health = (Vec<SocketAddr>, Option<SocketAddr>);
 pub struct Rpki {
+    pub(crate) health: watch::Receiver<Health>,
     configure: mpsc::Sender<Configure>,
     data: watch::Receiver<Option<Data>>,
+    first: Option<oneshot::Receiver<()>>,
     task: JoinHandle<()>,
 }
 
@@ -48,11 +52,21 @@ impl Rpki {
     pub fn start(caches: Vec<SocketAddr>) -> Self {
         let (configure, requests) = mpsc::channel(1);
         let (publish, data) = watch::channel(None);
+        let (health_tx, health) = watch::channel((caches.clone(), None));
+        let (ready, first) = oneshot::channel();
         Self {
+            health,
+            first: Some(first),
             configure,
             data,
-            task: tokio::spawn(run(caches, requests, publish)),
+            task: tokio::spawn(run(caches, requests, publish, health_tx, Some(ready))),
         }
+    }
+
+    /// Only the initial configuration waits. Removing all caches also
+    /// releases the RIB, even if no cache has answered yet.
+    pub fn first_sync(&mut self) -> Option<oneshot::Receiver<()>> {
+        self.first.take()
     }
 
     /// Returns once the old config has no effect any more. Does not wait for
@@ -61,6 +75,10 @@ impl Rpki {
         let (done, wait) = oneshot::channel();
         let _ = self.configure.send(Configure { caches, done }).await;
         let _ = wait.await;
+    }
+
+    pub(crate) fn snapshots(&self) -> watch::Receiver<Option<Data>> {
+        self.data.clone()
     }
 
     /// The cache whose data is in use.
@@ -76,9 +94,11 @@ impl Rpki {
 }
 
 async fn run(
-    caches: Vec<SocketAddr>,
+    mut caches: Vec<SocketAddr>,
     mut requests: mpsc::Receiver<Configure>,
     publish: watch::Sender<Option<Data>>,
+    health: watch::Sender<Health>,
+    mut ready: Option<oneshot::Sender<()>>,
 ) {
     let (events_tx, mut events) = mpsc::channel(EVENTS);
     let mut state = Caches::default();
@@ -107,6 +127,12 @@ async fn run(
                 }
             }
         }
+        health.send_replace(state.health());
+        if (publish.borrow().is_some() || caches.is_empty())
+            && let Some(tx) = ready.take()
+        {
+            let _ = tx.send(());
+        }
         if let Some(done) = configured.take() {
             let _ = done.send(());
         }
@@ -114,10 +140,11 @@ async fn run(
         let wake = deadline.unwrap_or_else(Instant::now).into();
         tokio::select! {
             request = requests.recv() => {
-                let Some(Configure { caches, done }) = request else {
+                let Some(Configure { caches: new, done }) = request else {
                     // Ends the connections with it.
                     return;
                 };
+                caches = new;
                 state.configure(&caches, Instant::now(), &mut out);
                 configured = Some(done);
             }

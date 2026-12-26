@@ -57,6 +57,9 @@ pub async fn render(ctx: &Context) -> String {
     let rib = control::ask(ctx, Query::Summary).await.ok();
     let mut out = String::with_capacity(4096 + peers.len() * 2048);
 
+    if let Some(r) = rib.as_ref().and_then(|s| s.rpki.as_ref()) {
+        rpki(&mut out, r);
+    }
     let router_id = ctx.router_id.to_string();
     let asn = ctx.asn.to_string();
     Family::new(
@@ -600,5 +603,61 @@ fn process_metrics(out: &mut String) {
             &[],
             fds.count(),
         );
+    }
+}
+
+fn rpki(out: &mut String, r: &crate::control::proto::RpkiStatus) {
+    for (name, help, value) in [
+        (
+            "ansage_rpki_data_available",
+            "A complete data set is in use.",
+            u64::from(r.source.is_some()),
+        ),
+        (
+            "ansage_rpki_cache_synced",
+            "The source connection has synchronized.",
+            u64::from(r.synced),
+        ),
+        (
+            "ansage_rpki_expires_in_seconds",
+            "Seconds until the current data expires.",
+            r.expires_in_seconds.unwrap_or_default(),
+        ),
+        (
+            "ansage_rpki_rechecking",
+            "A snapshot change is being applied.",
+            u64::from(r.rechecking),
+        ),
+        (
+            "ansage_rpki_rejected",
+            "Retained inputs rejected by origin policy or its import filter.",
+            r.rejected as u64,
+        ),
+        (
+            "ansage_rpki_invalid_own",
+            "Invalid local announcements.",
+            r.invalid_own as u64,
+        ),
+    ] {
+        Family::new(out, name, "gauge", help).sample(name, &[], value);
+    }
+    let name = "ansage_rpki_retained";
+    let mut family = Family::new(
+        out,
+        name,
+        "gauge",
+        "Inputs retained for import revalidation, including rejected routes.",
+    );
+    for (state, count) in [
+        ("valid", r.retained_valid),
+        ("invalid", r.retained_invalid),
+        ("not-found", r.retained_not_found),
+    ] {
+        family.sample(name, &[("state", state)], count);
+    }
+    let name = "ansage_rpki_vrps";
+    let mut family = Family::new(out, name, "gauge", "Validated ROA payloads in use.");
+    for (afi, count) in [("ipv4", r.vrps_ipv4), ("ipv6", r.vrps_ipv6)] {
+        family.sample(name, &[("family", afi)], count);
     }
 }

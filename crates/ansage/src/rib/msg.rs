@@ -250,6 +250,7 @@ pub struct PeerSettings {
     pub address: Option<IpAddr>,
     pub asn: u32,
     pub import: Import,
+    pub reject_invalid: bool,
     pub export: Export,
     /// What the neighbor is to us (RFC 9234).
     pub role: Option<NeighborRole>,
@@ -264,11 +265,16 @@ pub struct PeerSettings {
 }
 
 impl PeerSettings {
+    pub fn rpki_filter(&self) -> bool {
+        matches!(&self.import, Import::Filter(f) if f.uses_rpki())
+    }
+
     /// What the RIB needs to know about `neighbor`.
     pub fn new(config: &Config, neighbor: &Neighbor) -> Self {
         Self {
             address: Some(neighbor.address),
             asn: neighbor.asn,
+            reject_invalid: neighbor.rpki.is_some(),
             import: Import::new(config, &neighbor.import),
             export: Export::new(config, &neighbor.export),
             role: neighbor.role,
@@ -290,7 +296,7 @@ pub enum Query {
     /// All candidates of exactly this prefix, the best first.
     Prefix {
         prefix: Prefix,
-        reply: oneshot::Sender<Vec<RouteInfo>>,
+        reply: oneshot::Sender<(Vec<RouteInfo>, Vec<crate::control::proto::OriginCheck>)>,
     },
     /// All candidates of the longest prefix containing `addr`.
     Longest {
@@ -326,6 +332,7 @@ pub enum Query {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RibSummary {
+    pub rpki: Option<crate::control::proto::RpkiStatus>,
     pub stats: Stats,
     /// Our own prefixes.
     pub own: Vec<Prefix>,
@@ -361,6 +368,7 @@ pub struct PeerRibStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteInfo {
+    pub rpki: Option<crate::control::proto::Evidence>,
     pub prefix: Prefix,
     /// The peer it came from; [`LOCAL`](super::LOCAL) for our own prefixes.
     pub source: SourceId,
