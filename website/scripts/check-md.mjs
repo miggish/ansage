@@ -3,6 +3,8 @@
 // and (if supported) the HTML URL answers `Accept: text/markdown`.
 //
 // usage: bun scripts/check-md.mjs [http://localhost:3100]
+import { siteUrl } from "../src/lib/site";
+
 const base = process.argv[2] ?? "http://localhost:3100";
 let failed = 0;
 const fail = (msg) => {
@@ -23,6 +25,11 @@ for (const link of links) {
 	const body = await res.text();
 	const prose = body.replace(/^```[\s\S]*?^```/gm, ""); // ignore code blocks
 	const problems = [];
+	if (
+		res.headers.get("link") !==
+		`<${siteUrl}${link.slice(0, -3)}>; rel="canonical"`
+	)
+		problems.push("missing or incorrect canonical Link");
 	if (!res.ok) problems.push(`status ${res.status}`);
 	if (!/markdown|text\/plain/.test(type)) problems.push(`content-type ${type}`);
 	if (/<\/?[A-Z][\w.]*[\s/>]/.test(prose))

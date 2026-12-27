@@ -14,6 +14,7 @@ export interface Page {
 	/** path inside docs/, e.g. 03-guides/05-drain.mdx (for "Edit on GitHub") */
 	file: string;
 	title: string;
+	seoTitle?: string;
 	description: string;
 	/** the MDX without its frontmatter */
 	body: string;
@@ -69,6 +70,7 @@ function readPage(path: string, section?: string): Page {
 		url: ["/docs", ...slug].join("/"),
 		file,
 		title: data.title,
+		seoTitle: data.seoTitle,
 		description: data.description ?? "",
 		body,
 		section,

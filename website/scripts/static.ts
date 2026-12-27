@@ -4,6 +4,7 @@
 // scripts/extract-config.mjs (the config reference's Markdown needs its schema).
 //
 // usage: bun scripts/static.ts
+import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createElement } from "react";
@@ -67,12 +68,43 @@ ${docs.sections.map((s) => `## ${s.title}\n\n${s.pages.map(entry).join("\n")}`).
 write("llms-full.txt", `${markdown.join("\n\n")}`);
 
 // for search engines: the HTML pages, at the URLs the site links to (no trailing slash)
-const locations = ["/", ...docs.pages.map((p) => p.url)];
+// Source archives and shallow clones may lack the commit that changed a page.
+function lastModified(page?: Page) {
+	const sources = page
+		? [`../docs/${page.file}`]
+		: [
+				"src/views/home.tsx",
+				"src/components/home",
+				"src/lib/site.ts",
+				"src/lib/seo.tsx",
+			];
+	if (page?.body.includes("<ConfigReference"))
+		sources.push("../crates/ansage/src/config.rs");
+	const result = spawnSync(
+		"git",
+		["log", "-1", "--format=%cI", "--", ...sources],
+		{ cwd: root, encoding: "utf8" },
+	);
+	return result.stdout?.trim();
+}
+
+const locations = [];
+const history = spawnSync("git", ["rev-parse", "--is-shallow-repository"], {
+	cwd: root,
+	encoding: "utf8",
+});
+for (const page of [undefined, ...docs.pages]) {
+	const url = siteUrl + (page?.url ?? "/");
+	const date = history.stdout?.trim() === "false" && lastModified(page);
+	locations.push(
+		`\t<url><loc>${url}</loc>${date ? `<lastmod>${date}</lastmod>` : ""}</url>`,
+	);
+}
 write(
 	"sitemap.xml",
 	`<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${locations.map((url) => `\t<url><loc>${siteUrl}${url}</loc></url>`).join("\n")}
+${locations.join("\n")}
 </urlset>
 `,
 );
@@ -88,3 +120,26 @@ Sitemap: ${siteUrl}/sitemap.xml
 write("favicon.svg", `${renderToStaticMarkup(createElement(Logo))}\n`);
 
 console.log(`wrote ${docs.pages.length} Markdown pages to public/`);
+
+// Mycel path rules have static values. Expand one canonical per Markdown file.
+const config = Bun.JSONC.parse(
+	await Bun.file(join(root, "mycel.jsonc")).text(),
+) as {
+	assets: { directory: string };
+	header_rules: { path: string; set: Record<string, string> }[];
+};
+config.assets.directory = "../out";
+for (const page of docs.pages) {
+	config.header_rules.unshift({
+		path: `${page.url}.md`,
+		set: {
+			"content-type": "text/markdown; charset=utf-8",
+			link: `<${siteUrl}${page.url}>; rel="canonical"`,
+		},
+	});
+}
+mkdirSync(join(root, ".deploy"), { recursive: true });
+writeFileSync(
+	join(root, ".deploy/mycel.json"),
+	JSON.stringify(config, null, 2),
+);
