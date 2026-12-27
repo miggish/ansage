@@ -188,8 +188,9 @@ impl Listener {
                 receive(&self.socket, &mut buf)
             })
             .await;
+        // BIRD uses the OS ephemeral range, which can start below 49152.
+        // Match the source IP here and the discriminator in Session::receive.
         if let Ok(Some((len, src))) = result
-            && src.port() >= 49152
             && let Some(p) = Packet::decode(&buf[..len])
             && let Some(tx) = self.peers.lock().unwrap().get(&src.ip())
         {
@@ -239,4 +240,24 @@ fn single_hop_listener_rejects_lower_ttl() {
         assert!(receive(&rx, &mut buf).unwrap().is_some());
         assert_eq!(&buf, b"good");
     }
+}
+
+#[tokio::test]
+async fn bird_can_send_from_a_linux_ephemeral_port() {
+    let ip = IpAddr::from([127, 0, 0, 1]);
+    let tx = (40000..41000)
+        .find_map(|port| std::net::UdpSocket::bind(SocketAddr::new(ip, port)).ok())
+        .unwrap();
+    tx.set_ttl(255).unwrap();
+    let (sender, mut rx) = mpsc::channel(1);
+    let listener = Listener {
+        socket: UdpSocket::from_std(socket(false, 0).unwrap()).unwrap(),
+        peers: Mutex::new(HashMap::from([(ip, sender)])),
+    };
+    let now = Instant::now();
+    let mut session = Session::new(NonZeroU32::MIN, 100_000, 100_000, 3, now);
+    let dst = SocketAddr::new(ip, listener.socket.local_addr().unwrap().port());
+    tx.send_to(&session.transmit(now, 0).unwrap(), dst).unwrap();
+    listener.dispatch().await;
+    assert!(rx.try_recv().is_ok());
 }
