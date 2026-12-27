@@ -62,6 +62,7 @@ pub struct Session {
     diagnostic: u8,
     poll: bool,
     final_reply: bool,
+    remote_demand: bool,
 }
 
 impl Session {
@@ -80,13 +81,20 @@ impl Session {
             diagnostic: 0,
             poll: false,
             final_reply: false,
+            remote_demand: false,
         }
+    }
+
+    fn can_transmit(&self) -> bool {
+        // A Poll always gets a Final, even when periodic packets are
+        // suppressed.
+        self.final_reply || (self.remote_rx != 0 && (!self.remote_demand || self.poll))
     }
 
     pub fn deadline(&self) -> Option<Instant> {
         self.expires
             .into_iter()
-            .chain((self.remote_rx != 0 || self.final_reply).then_some(self.next))
+            .chain(self.can_transmit().then_some(self.next))
             .min()
     }
 
@@ -99,6 +107,7 @@ impl Session {
         self.next = now;
         self.poll = false;
         self.final_reply = false;
+        self.remote_demand = false;
     }
 
     pub fn expire(&mut self, now: Instant) {
@@ -111,28 +120,28 @@ impl Session {
         if p.remote != 0 && p.remote != self.local.get() {
             return;
         }
-        self.expire(now);
         use State::*;
-        if p.state == AdminDown || (self.state == Up && p.state == Down) {
-            if self.state != Down {
-                self.down(now, 3);
-            }
-            return;
-        }
         let old = self.state;
-        self.state = match (old, p.state) {
-            (Down, Down) => Init,
-            (Down, Init) | (Init, Init | Up) => Up,
-            _ => old,
-        };
-        if p.flags & 0x10 != 0 {
-            self.poll = false
+        self.expire(now);
+        // Publish the timeout before a late Init can bring the session back
+        // up. Otherwise BGP misses the loss when UDP and the timer race.
+        if self.state == old {
+            match (old, p.state) {
+                (Up | Init, AdminDown) | (Up, Down) => self.down(now, 3),
+                (Down, Down) => self.state = Init,
+                (Down, Init) | (Init, Init | Up) => self.state = Up,
+                _ => {}
+            }
         }
-        if self.state != old {
+        if p.flags & 0x10 != 0 {
+            self.poll = false;
+        }
+        if self.state != old && self.state != Down {
             self.next = now;
             self.diagnostic = 0;
             self.poll = self.state == Up && self.tx < 1_000_000;
         }
+        self.remote_demand = self.state == Up && p.state == Up && p.flags & 0x02 != 0;
         if p.flags & 0x20 != 0 {
             self.final_reply = true;
             self.next = now
@@ -149,7 +158,7 @@ impl Session {
 
     pub fn transmit(&mut self, now: Instant, random: u32) -> Option<[u8; 24]> {
         self.expire(now);
-        if now < self.next || (self.remote_rx == 0 && !self.final_reply) {
+        if now < self.next || !self.can_transmit() {
             return None;
         }
         let tx = if self.state == State::Up {
@@ -245,6 +254,59 @@ mod tests {
         a.expire(at + Duration::from_millis(1599));
         assert_eq!(a.state, State::Up);
         a.expire(at + Duration::from_millis(1600));
+        assert_eq!(a.state, State::Down);
+    }
+
+    fn established(t: Instant) -> (Session, Packet) {
+        let mut a = session(1, t);
+        let mut p = Packet::decode(&session(2, t).transmit(t, 0).unwrap()).unwrap();
+        p.state = State::Init;
+        p.tx = 100_000;
+        p.remote = 1;
+        a.receive(p, t);
+        assert_eq!(a.state, State::Up);
+        a.transmit(t, 0).unwrap();
+        (a, p)
+    }
+
+    #[test]
+    fn down_poll_still_gets_an_immediate_final() {
+        let t = Instant::now();
+        for state in [State::AdminDown, State::Down] {
+            let (mut a, mut p) = established(t);
+            p.flags = 0x20;
+            p.state = state;
+            p.rx = 0;
+            a.receive(p, t);
+            let reply = Packet::decode(&a.transmit(t, 0).unwrap()).unwrap();
+            assert_eq!(reply.state, State::Down);
+            assert_eq!(reply.flags, 0x10);
+            assert_eq!(reply.remote, p.local);
+        }
+    }
+
+    #[test]
+    fn peer_demand_suppresses_periodic_transmission_but_not_poll_replies() {
+        let t = Instant::now();
+        let (mut a, mut p) = established(t);
+        p.state = State::Up;
+        p.flags = 0x12;
+        a.receive(p, t);
+        let at = t + Duration::from_millis(250);
+        assert!(a.transmit(at, 0).is_none());
+        p.flags = 0x22;
+        a.receive(p, at);
+        assert_eq!(a.transmit(at, 0).unwrap()[1] & 0x30, 0x10);
+        p.flags = 0;
+        a.receive(p, at);
+        assert!(a.transmit(at + Duration::from_millis(250), 0).is_some());
+    }
+
+    #[test]
+    fn late_init_cannot_hide_detection_timeout() {
+        let t = Instant::now();
+        let (mut a, p) = established(t);
+        a.receive(p, t + Duration::from_millis(600));
         assert_eq!(a.state, State::Down);
     }
 

@@ -64,7 +64,9 @@ bfd = { tx_ms = 100, rx_ms = 100, multiplier = 3 }
 With those settings on both sides, the nominal detection time is 300 ms.
 Each side sends at the slower of its transmit interval and the other side's
 receive interval. The sender's multiplier determines how many intervals
-the receiver waits. Allow for scheduling delays on busy routers.
+the receiver waits. Allow for scheduling delays on busy routers. Ansage
+keeps checking incoming packets if the peer requests Demand mode. It stops
+periodic transmissions to that peer and still answers BFD Poll requests.
 
 Ansage waits for BFD to reach Up before starting BGP. A TCP disconnect can
 still trigger Graceful Restart while BFD is Up. Losing BFD closes BGP and
