@@ -1,0 +1,242 @@
+//! UDP port 3784 is shared by all single-hop sessions of one family.
+//! Check the received TTL or hop limit before dispatch by neighbor IP.
+use crate::config::Bfd;
+use ansage_bgp::bfd::{Packet, Session, State};
+use socket2::{Domain, Socket, Type};
+use std::{
+    collections::HashMap,
+    hash::{BuildHasher, RandomState},
+    io,
+    net::{IpAddr, SocketAddr},
+    num::NonZeroU32,
+    os::fd::{AsFd, AsRawFd},
+    sync::{Arc, Mutex, Weak},
+    time::Instant,
+};
+use tokio::{net::UdpSocket, sync::mpsc};
+
+const PORT: u16 = 3784;
+type Packets = mpsc::Sender<(Instant, Packet)>;
+struct Listener {
+    socket: UdpSocket,
+    peers: Mutex<HashMap<IpAddr, Packets>>,
+}
+#[derive(Default)]
+pub struct Listeners([Mutex<Weak<Listener>>; 2]);
+
+fn socket(v6: bool, port: u16) -> io::Result<std::net::UdpSocket> {
+    let s = Socket::new(
+        if v6 { Domain::IPV6 } else { Domain::IPV4 },
+        Type::DGRAM,
+        None,
+    )?;
+    let address = if v6 {
+        s.set_only_v6(true)?;
+        IpAddr::from([0u8; 16])
+    } else {
+        IpAddr::from([0u8; 4])
+    };
+    super::sockopt::set_max_ttl(s.as_fd(), v6)?;
+    if v6 {
+        super::sockopt::setsockopt(
+            s.as_fd(),
+            libc::IPPROTO_IPV6,
+            libc::IPV6_RECVHOPLIMIT,
+            &1i32,
+        )?;
+    } else {
+        super::sockopt::setsockopt(s.as_fd(), libc::IPPROTO_IP, libc::IP_RECVTTL, &1i32)?;
+    }
+    s.set_nonblocking(true)?;
+    s.bind(&SocketAddr::new(address, port).into())?;
+    Ok(s.into())
+}
+
+pub struct Monitor {
+    listener: Arc<Listener>,
+    peer: SocketAddr,
+    tx: std::net::UdpSocket,
+    rx: mpsc::Receiver<(Instant, Packet)>,
+    session: Session,
+    published: State,
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.listener.peers.lock().unwrap().remove(&self.peer.ip());
+    }
+}
+
+fn random() -> u32 {
+    RandomState::new().hash_one(0u8) as u32
+}
+
+impl Listeners {
+    pub fn open(&self, ip: IpAddr, b: Bfd) -> io::Result<Monitor> {
+        let v6 = ip.is_ipv6();
+        let mut slot = self.0[usize::from(v6)].lock().unwrap();
+        let listener = if let Some(l) = slot.upgrade() {
+            l
+        } else {
+            let l = Arc::new(Listener {
+                socket: UdpSocket::from_std(socket(v6, PORT)?)?,
+                peers: Mutex::default(),
+            });
+            *slot = Arc::downgrade(&l);
+            l
+        };
+        let start = random() as u16;
+        let mut ports = (0..16384).map(|i| 49152 + start.wrapping_add(i) % 16384);
+        let tx = loop {
+            let port = ports.next().ok_or(io::ErrorKind::AddrInUse)?;
+            match socket(v6, port) {
+                Err(e) if e.kind() == io::ErrorKind::AddrInUse => continue,
+                result => break result?,
+            }
+        };
+        let (sender, rx) = mpsc::channel(16);
+        listener.peers.lock().unwrap().insert(ip, sender);
+        Ok(Monitor {
+            listener,
+            peer: SocketAddr::new(ip, PORT),
+            tx,
+            rx,
+            session: Session::new(
+                NonZeroU32::new(random()).unwrap_or(NonZeroU32::MIN),
+                b.tx_ms * 1000,
+                b.rx_ms * 1000,
+                b.multiplier,
+                Instant::now(),
+            ),
+            published: State::Down,
+        })
+    }
+}
+
+// IP_MINTTL and IPV6_MINHOPCOUNT alone do not protect UDP on Linux.
+// Only one control message is requested on this socket.
+fn receive(socket: &impl AsRawFd, buf: &mut [u8]) -> io::Result<Option<(usize, SocketAddr)>> {
+    #[repr(C)]
+    struct Ancillary {
+        header: libc::cmsghdr,
+        value: libc::c_int,
+    }
+    // SAFETY: zero is a valid initial representation for these C structures.
+    // The address, iovec, byte slice and aligned control buffer remain live
+    // and exclusively writable for the duration of recvmsg. Each length is
+    // the capacity of the corresponding object.
+    unsafe {
+        let mut src: libc::sockaddr_storage = std::mem::zeroed();
+        let mut control: Ancillary = std::mem::zeroed();
+        let mut iov = libc::iovec {
+            iov_base: buf.as_mut_ptr().cast(),
+            iov_len: buf.len(),
+        };
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_name = std::ptr::addr_of_mut!(src).cast();
+        msg.msg_namelen = size_of_val(&src) as _;
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = std::ptr::addr_of_mut!(control).cast();
+        msg.msg_controllen = size_of_val(&control) as _;
+        let len = libc::recvmsg(socket.as_raw_fd(), &mut msg, libc::MSG_DONTWAIT);
+        if len < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let expected = libc::CMSG_LEN(size_of::<libc::c_int>() as _) as usize;
+        if msg.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0
+            || (msg.msg_controllen as usize) < expected
+            || control.header.cmsg_len as usize != expected
+            || control.value != 255
+        {
+            return Ok(None);
+        }
+        // SAFETY: sockaddr_storage has sufficient size and alignment for
+        // either address. Check the family and returned length before casting.
+        let address = match (
+            src.ss_family as i32,
+            control.header.cmsg_level,
+            control.header.cmsg_type,
+        ) {
+            (libc::AF_INET, libc::IPPROTO_IP, libc::IP_TTL)
+                if msg.msg_namelen as usize >= size_of::<libc::sockaddr_in>() =>
+            {
+                let a = &*std::ptr::addr_of!(src).cast::<libc::sockaddr_in>();
+                SocketAddr::new(
+                    IpAddr::from(a.sin_addr.s_addr.to_ne_bytes()),
+                    u16::from_be(a.sin_port),
+                )
+            }
+            (libc::AF_INET6, libc::IPPROTO_IPV6, libc::IPV6_HOPLIMIT)
+                if msg.msg_namelen as usize >= size_of::<libc::sockaddr_in6>() =>
+            {
+                let a = &*std::ptr::addr_of!(src).cast::<libc::sockaddr_in6>();
+                SocketAddr::new(IpAddr::from(a.sin6_addr.s6_addr), u16::from_be(a.sin6_port))
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some((len as usize, address)))
+    }
+}
+
+impl Listener {
+    async fn dispatch(&self) {
+        let mut buf = [0; 24];
+        let result = self
+            .socket
+            .async_io(tokio::io::Interest::READABLE, || {
+                receive(&self.socket, &mut buf)
+            })
+            .await;
+        if let Ok(Some((len, src))) = result
+            && src.port() >= 49152
+            && let Some(p) = Packet::decode(&buf[..len])
+            && let Some(tx) = self.peers.lock().unwrap().get(&src.ip())
+        {
+            let _ = tx.try_send((Instant::now(), p));
+        }
+    }
+}
+
+/// All state lives in Monitor so cancellation by the BGP select loop is safe.
+pub async fn changed(monitor: &mut Option<Monitor>) -> State {
+    let Some(m) = monitor else {
+        return std::future::pending().await;
+    };
+    loop {
+        let now = Instant::now();
+        if let Some(packet) = m.session.transmit(now, random()) {
+            // A lost datagram is retried at the next negotiated interval.
+            let _ = m.tx.send_to(&packet, m.peer);
+        }
+        if m.published != m.session.state {
+            m.published = m.session.state;
+            return m.published;
+        }
+        tokio::select! {
+            Some((at, packet)) = m.rx.recv() => m.session.receive(packet, at),
+            () = m.listener.dispatch() => {},
+            () = async {
+                match m.session.deadline() {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {},
+        }
+    }
+}
+
+#[test]
+fn single_hop_listener_rejects_lower_ttl() {
+    for (v6, host) in [(false, "127.0.0.1"), (true, "::1")] {
+        let rx = socket(v6, 0).unwrap();
+        let dst = SocketAddr::new(host.parse().unwrap(), rx.local_addr().unwrap().port());
+        let ordinary = std::net::UdpSocket::bind(SocketAddr::new(dst.ip(), 0)).unwrap();
+        ordinary.send_to(b"low", dst).unwrap();
+        socket(v6, 0).unwrap().send_to(b"good", dst).unwrap();
+        let mut buf = [0; 4];
+        assert!(receive(&rx, &mut buf).unwrap().is_none());
+        assert!(receive(&rx, &mut buf).unwrap().is_some());
+        assert_eq!(&buf, b"good");
+    }
+}

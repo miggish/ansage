@@ -117,6 +117,8 @@ pub struct Retain {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
+    /// A configured single-hop BFD session became usable or failed.
+    Forwarding(bool),
     /// Start connecting, and reconnect after failures.
     Start,
     /// Close the session for good, sending this Cease if a session exists
@@ -214,6 +216,8 @@ pub enum DownReason {
 pub struct Fsm {
     config: SessionConfig,
     state: State,
+    /// True unless BFD is configured and waiting for Up.
+    forwarding: bool,
     /// Reconnect after failures; cleared by [`Event::Stop`].
     auto_start: bool,
     peer: Option<PeerInfo>,
@@ -247,6 +251,7 @@ impl Fsm {
         Self {
             config: config.clone(),
             state: State::Idle,
+            forwarding: true,
             auto_start: false,
             peer: None,
             hold_time: Duration::ZERO,
@@ -324,6 +329,25 @@ impl Fsm {
 
     pub fn handle(&mut self, event: Event, now: Instant, out: &mut Vec<Action>) {
         match (self.state, event) {
+            (_, Event::Forwarding(up)) => {
+                self.forwarding = up;
+                if !up {
+                    let n = self.outgoing(Notification::new(
+                        error_code::CEASE,
+                        cease_subcode::BFD_DOWN,
+                        Bytes::new(),
+                    ));
+                    self.stop(Some(n.clone()), DownReason::Sent(n), now, out);
+                } else if !self.disabled && self.state == State::Idle {
+                    self.auto_start = true;
+                    // A BFD flap must not bypass a max-prefix hold-down.
+                    if let Some(at) = self.refuse_until.filter(|at| *at > now) {
+                        self.connect_retry_at = Some(at);
+                    } else {
+                        self.connect(out);
+                    }
+                }
+            }
             (_, Event::Stop(n)) => {
                 let n = self.outgoing(n);
                 self.stop(Some(n), DownReason::Stopped, now, out);
@@ -337,6 +361,9 @@ impl Fsm {
             (state, Event::Reset) => self.reset(state, now, out),
             (State::Idle, Event::Start) => {
                 self.disabled = false;
+                if !self.forwarding {
+                    return;
+                }
                 self.auto_start = true;
                 self.connect(out);
             }
@@ -388,6 +415,7 @@ impl Fsm {
                     && matches!(
                         n.subcode,
                         cease_subcode::ADMINISTRATIVE_SHUTDOWN
+                            | cease_subcode::BFD_DOWN
                             | cease_subcode::PEER_DECONFIGURED
                             | cease_subcode::CONNECTION_REJECTED
                             | cease_subcode::OUT_OF_RESOURCES
@@ -864,6 +892,7 @@ impl Fsm {
                 n.subcode,
                 cease_subcode::MAX_PREFIXES_REACHED
                     | cease_subcode::ADMINISTRATIVE_SHUTDOWN
+                    | cease_subcode::BFD_DOWN
                     | cease_subcode::PEER_DECONFIGURED
                     | cease_subcode::ADMINISTRATIVE_RESET
             );
@@ -883,7 +912,11 @@ impl Fsm {
         let gr = peer.graceful_restart.as_ref()?;
         let graceful = match reason {
             DownReason::ConnectionClosed => true,
-            DownReason::Sent(n) | DownReason::Received(n) => gr.notification && !n.is_hard_reset(),
+            DownReason::Sent(n) | DownReason::Received(n) => {
+                gr.notification
+                    && !n.is_hard_reset()
+                    && !(n.code == error_code::CEASE && n.subcode == cease_subcode::BFD_DOWN)
+            }
             DownReason::Stopped | DownReason::Restart | DownReason::Admin(_) => false,
         };
         let families: Vec<(Afi, Safi)> = gr
@@ -1811,6 +1844,20 @@ mod tests {
     }
 
     #[test]
+    fn bfd_recovery_preserves_max_prefix_hold_down() {
+        let mut h = Harness::new();
+        h.establish(HOLD);
+        let retry = Duration::from_secs(300);
+        h.event(Event::Teardown {
+            notification: Notification::new(error_code::CEASE, 1, Bytes::new()),
+            retry_after: retry,
+        });
+        h.event(Event::Forwarding(false));
+        assert!(h.event(Event::Forwarding(true)).is_empty());
+        assert_eq!(h.advance(retry), [Action::Connect]);
+    }
+
+    #[test]
     fn max_prefix_teardown_refuses_incoming_until_the_restart() {
         let mut h = Harness::new();
         h.establish(HOLD);
@@ -1961,6 +2008,34 @@ mod tests {
             Action::Retain(r) => Some(r),
             _ => None,
         })
+    }
+
+    #[test]
+    fn bfd_loss_overrides_gr_and_recovery_respects_disable() {
+        for n in [false, true] {
+            let (mut h, _) = gr_established(vec![gr_cap(n, true)]);
+            let out = h.event(Event::Forwarding(false));
+            assert!(retained(&out).is_none());
+            assert_eq!(
+                sent_notification(&out),
+                Some((
+                    error_code::CEASE,
+                    if n {
+                        cease_subcode::HARD_RESET
+                    } else {
+                        cease_subcode::BFD_DOWN
+                    }
+                ))
+            );
+            assert!(h.advance(Duration::from_secs(120)).is_empty());
+            assert!(h.event(Event::Start).is_empty());
+            h.event(Event::Disable {
+                reason: "maintenance".into(),
+            });
+            assert!(h.event(Event::Forwarding(true)).is_empty());
+            assert!(h.fsm.disabled());
+            assert_eq!(h.event(Event::Start), [Action::Connect]);
+        }
     }
 
     #[test]

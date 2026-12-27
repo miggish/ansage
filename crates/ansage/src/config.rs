@@ -268,9 +268,21 @@ pub enum OriginPolicy {
     RejectInvalid,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bfd {
+    pub tx_ms: u32,
+    pub rx_ms: u32,
+    pub multiplier: u8,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Neighbor {
+    /// Require single-hop BFD before opening BGP. Set tx_ms and rx_ms
+    /// (10 to 60000 ms) and multiplier (1 to 255). A BFD failure also
+    /// withdraws routes retained during Graceful Restart.
+    pub bfd: Option<Bfd>,
     /// The neighbor's address: ansage connects to it, and with `listen`
     /// accepts connections only from configured addresses.
     pub address: IpAddr,
@@ -1049,7 +1061,29 @@ impl Config {
         self.validate_filters()?;
         let mut seen = HashSet::new();
         let mut addresses = HashSet::new();
+        let mut bfd_addresses = HashSet::new();
         for n in &self.neighbors {
+            if let Some(b) = n.bfd {
+                if !(10..=60000).contains(&b.tx_ms)
+                    || !(10..=60000).contains(&b.rx_ms)
+                    || b.multiplier == 0
+                {
+                    return invalid(format!(
+                        "neighbor {}: BFD needs tx_ms and rx_ms in 10..=60000 and a nonzero multiplier",
+                        n.address
+                    ));
+                }
+                if !bfd_addresses.insert(n.address)
+                    || n.address.is_unspecified()
+                    || n.address.is_multicast()
+                    || matches!(n.address,IpAddr::V6(a) if a.is_unicast_link_local() || a.to_ipv4_mapped().is_some())
+                {
+                    return invalid(format!(
+                        "neighbor {}: BFD needs a unique unicast address without an interface scope",
+                        n.address
+                    ));
+                }
+            }
             if n.passive && self.listen.is_empty() {
                 return invalid(format!(
                     "neighbor {}: passive needs a listen address",
@@ -1378,6 +1412,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bfd_requires_bounded_intervals_and_multiplier() {
+        for (tx, rx, m, ok) in [
+            (10, 60000, 1, true),
+            (9, 100, 3, false),
+            (100, 60001, 3, false),
+            (100, 100, 0, false),
+        ] {
+            let line = format!("bfd = {{tx_ms={tx},rx_ms={rx},multiplier={m}}}");
+            assert_eq!(parse(&neighbor_with(&line)).is_ok(), ok);
+        }
+    }
     #[test]
     fn parse_errors_do_not_quote_passwords() {
         for value in ["\"hunter2\" x", "\"hunter2", "hunter2", "['hunter2']"] {

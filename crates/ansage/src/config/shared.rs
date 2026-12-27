@@ -117,6 +117,8 @@ struct SharedNeighbor {
     default_route: bool,
     password: Option<Removed>,
     password_file: Option<Removed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bfd: Option<super::Bfd>,
     ttl_security: Option<u8>,
     graceful_restart: Option<bool>,
     restart_time: Option<u16>,
@@ -203,6 +205,7 @@ anonymize!(SharedNeighbor {
         default_route,
         password,
         password_file,
+        bfd,
         ttl_security,
         graceful_restart,
         restart_time,
@@ -389,6 +392,7 @@ impl From<&Neighbor> for SharedNeighbor {
             default_route,
             password,
             password_file,
+            bfd,
             ttl_security,
             graceful_restart,
             restart_time,
@@ -420,6 +424,7 @@ impl From<&Neighbor> for SharedNeighbor {
                 .filter(|_| password_file.is_none())
                 .map(|_| Removed),
             password_file: password_file.as_ref().map(|_| Removed),
+            bfd: *bfd,
             ttl_security: *ttl_security,
             graceful_restart: *graceful_restart,
             restart_time: *restart_time,

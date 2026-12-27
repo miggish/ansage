@@ -89,7 +89,8 @@ pub fn plan(old: &Config, new: &Config) -> Result<Plan, String> {
         match old.neighbors.iter().find(|o| o.socket_addr() == key) {
             None => plan.added.push(key),
             Some(o)
-                if old.session(o) != new.session(n)
+                if o.bfd != n.bfd
+                    || old.session(o) != new.session(n)
                     || tracks_inputs(old, o) != tracks_inputs(new, n) =>
             {
                 plan.restarted.push(key)
@@ -212,6 +213,17 @@ mod tests {
 
     fn addr(s: &str) -> SocketAddr {
         format!("{s}:179").parse().unwrap()
+    }
+
+    #[test]
+    fn bfd_changes_restart_only_the_affected_peer_in_both_directions() {
+        let old = parse(BASE);
+        let new = parse(&format!(
+            "{BASE}\nbfd = {{ tx_ms = 100, rx_ms = 200, multiplier = 3 }}"
+        ));
+        for (a, b) in [(&old, &new), (&new, &old)] {
+            assert_eq!(plan(a, b).unwrap().restarted, [addr("10.0.0.2")]);
+        }
     }
 
     #[test]

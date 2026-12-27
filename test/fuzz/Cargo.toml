@@ -38,3 +38,10 @@ path = "fuzz_targets/rtr.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "bfd"
+path = "fuzz_targets/bfd.rs"
+test = false
+doc = false
+bench = false

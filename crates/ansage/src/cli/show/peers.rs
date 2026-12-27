@@ -47,6 +47,9 @@ pub(super) fn peer(p: &Value, now: u64) -> String {
         }
         let _ = writeln!(out, "{line}");
     }
+    if let Some(state) = s["bfd"].as_str() {
+        let _ = writeln!(out, "  BFD: {state}");
+    }
     let mut security = Vec::new();
     if n["tcp_md5"].as_bool() == Some(true) {
         security.push("TCP-MD5".to_string());

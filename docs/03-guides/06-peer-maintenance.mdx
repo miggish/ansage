@@ -44,3 +44,34 @@ restart. `ansage_peer_disabled` is 1 while it is disabled.
 | Close one session for a while | `ansage peer N disable` |
 | Get rid of a neighbor | delete its `[[neighbor]]` and `ansage reload` (Cease / Peer De-configured) |
 | Re-establish a stuck session | `ansage peer N reset` |
+
+## Detect a failed link with BFD
+
+On a directly connected IPv4 or IPv6 neighbor, enable asynchronous single-hop
+BFD on both routers. Configure the other router to send BFD packets before
+BGP connects. Allow UDP destination port 3784 from the neighbor. Ansage sends
+from a high UDP port with TTL or hop limit 255 and requires 255 on receive.
+Use one BFD session per neighbor address. IPv6 link-local addresses, multihop
+BFD, echo and authentication are unsupported.
+
+```toml
+[[neighbor]]
+address = "10.0.0.1"
+asn = 64501
+bfd = { tx_ms = 100, rx_ms = 100, multiplier = 3 }
+```
+
+With those settings on both sides, the nominal detection time is 300 ms.
+Each side sends at the slower of its transmit interval and the other side's
+receive interval. The sender's multiplier determines how many intervals
+the receiver waits. Allow for scheduling delays on busy routers.
+
+Ansage waits for BFD to reach Up before starting BGP. A TCP disconnect can
+still trigger Graceful Restart while BFD is Up. Losing BFD closes BGP and
+withdraws the neighbor's routes, including any retained during a restart.
+Recovery starts BGP again unless you disabled the neighbor. Changing or
+removing `bfd` on reload restarts that neighbor.
+
+Check `ansage show peer 10.0.0.1`, the `status.bfd` field in JSON or
+`ansage_peer_bfd_up` in Prometheus. If BGP stays Idle, check that the other
+router sends BFD independently of BGP and both firewalls admit it.

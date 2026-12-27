@@ -60,6 +60,11 @@ impl Daemon {
     ) -> Result<Peer, String> {
         let mut config = PeerConfig::new(&self.config, id, neighbor, self.rib.clone());
         config.start_disabled = disabled;
+        let bfd = neighbor
+            .bfd
+            .map(|b| self.bfd.open(neighbor.address, b))
+            .transpose()
+            .map_err(|e| format!("BFD for {}: {e}", neighbor.address))?;
         let (reporter, handle) = status::peer_channel(
             NeighborInfo::new(&self.config, id, neighbor),
             config.session.connect_retry,
@@ -83,7 +88,8 @@ impl Daemon {
         };
         let (stop, stop_rx) = watch::channel(None);
         let span = info_span!("peer", id, addr = %neighbor.socket_addr(), asn = neighbor.asn);
-        let task = tokio::spawn(peer::run(config, reporter, incoming, stop_rx).instrument(span));
+        let task =
+            tokio::spawn(peer::run(config, reporter, incoming, stop_rx, bfd).instrument(span));
         Ok(Peer {
             id,
             neighbor: neighbor.clone(),

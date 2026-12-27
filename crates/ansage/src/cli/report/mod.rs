@@ -212,6 +212,8 @@ struct Configured {
 
 #[derive(Serialize, Deserialize)]
 struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bfd: Option<Checked<Word>>,
     state: Checked<Word>,
     since: u64,
     local: Option<SocketAddr>,
@@ -542,6 +544,7 @@ anonymize!(Status {
     asn: [],
     keep: [
         state,
+        bfd,
         since,
         last_down,
         last_error,

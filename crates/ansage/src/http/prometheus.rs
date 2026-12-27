@@ -326,6 +326,21 @@ fn peer_metrics(out: &mut String, peers: &[PeerHandle], rib: Option<&crate::rib:
         );
     }
 
+    let mut f = Family::new(
+        out,
+        "ansage_peer_bfd_up",
+        "gauge",
+        "1 while single-hop BFD is Up.",
+    );
+    for r in &rows {
+        if let Some(state) = r.handle.status.borrow().bfd {
+            f.sample(
+                "ansage_peer_bfd_up",
+                &[("neighbor", &r.neighbor), ("asn", &r.asn)],
+                u8::from(state == "Up"),
+            );
+        }
+    }
     let states = [
         State::Idle,
         State::Active,

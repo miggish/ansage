@@ -26,6 +26,7 @@ pub mod cease_subcode {
     pub const CONNECTION_COLLISION_RESOLUTION: u8 = 7;
     pub const OUT_OF_RESOURCES: u8 = 8;
     pub const HARD_RESET: u8 = 9;
+    pub const BFD_DOWN: u8 = 10;
 }
 
 /// RFC 9003 §3: the limit for peers that may only know RFC 8203.

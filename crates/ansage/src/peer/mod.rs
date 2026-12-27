@@ -13,6 +13,7 @@
 //! - from the RIB: the next export batch is requested (`Ready`) only once the
 //!   data queue has room again.
 
+pub mod bfd;
 mod connection;
 pub mod crash;
 mod link;
@@ -153,6 +154,7 @@ pub async fn run(
     mut reporter: Reporter,
     mut incoming: Option<mpsc::Receiver<TcpStream>>,
     mut stop: watch::Receiver<Option<StopRequest>>,
+    mut monitor: Option<bfd::Monitor>,
 ) {
     let id = config.id;
     let counters = reporter.counters.clone();
@@ -181,6 +183,11 @@ pub async fn run(
     // False once the control side is gone (control socket off).
     let mut commands_open = true;
 
+    let mut forwarding = monitor.is_none();
+    if !forwarding {
+        reporter.bfd(ansage_bgp::bfd::State::Down);
+        fsm.handle(Event::Forwarding(false), Instant::now(), &mut actions);
+    }
     let first = if config.start_disabled {
         Event::Disable {
             reason: "disabled by the operator".into(),
@@ -309,6 +316,24 @@ pub async fn run(
 
         let deadline = fsm.next_deadline();
         tokio::select! {
+            state = bfd::changed(&mut monitor), if !stopping => {
+                reporter.bfd(state);
+                let up = state == ansage_bgp::bfd::State::Up;
+                if up != forwarding {
+                    forwarding = up;
+                    if up {
+                        info!("BFD up");
+                    } else {
+                        warn!("BFD down");
+                        // After TCP loss there is no active session to emit
+                        // Action::Down, but the RIB can still hold GR routes.
+                        if from_rib.is_none() {
+                            pending.push_back(RibMsg::Down { peer: id, retain: None });
+                        }
+                    }
+                    fsm.handle(Event::Forwarding(up), Instant::now(), &mut actions);
+                }
+            }
             changed = stop.changed(), if !stopping => {
                 let n = match changed {
                     Ok(()) => stop.borrow_and_update().clone(),
