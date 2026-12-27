@@ -52,6 +52,20 @@ scenarios are spread over them. `E2E_JOBS=1 test/e2e/run.sh ...` uses copy 1 onl
 every scenario's output. Results, logs and state dumps of failed scenarios go to
 `test/e2e/out/<run>/`.
 
+## BFD failure and load tests
+
+Run `just e2e BFD` to include the longer scenarios. BFD4 interrupts BFD in
+one direction at a time without blocking TCP. BFD5 limits the test server
+to 0.75 CPU and adds delay, jitter and packet loss while BIRD announces and
+withdraws 100,000 IPv4 and 30,000 IPv6 routes twice. BFD6 closes TCP first,
+checks that both families have stale routes and then interrupts BFD.
+
+For a separate timing check, run
+`cargo test --locked -p ansage many_bfd_neighbors -- --ignored --nocapture`.
+It uses 257 UDP sockets on Linux loopback and reports the range and median
+time to detect loss across 128 sessions. Run it on an idle host. A long
+scheduler pause can affect the measurements.
+
 ## CI
 
 Every pull request runs the default tier on GitHub Actions (`.github/workflows/e2e.yml`,

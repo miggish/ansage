@@ -152,6 +152,7 @@ srv_c_r2_resync() {
 # BIRD variant with a static protocol "bulk" (disabled) of V4 /32s in
 # 100.64.0.0/10 and V6 /64s in 2001:db8:ff00::/40, sent to srv_c only (not to
 # r1, srv_b or the kernel).
+# An optional third argument adds a protocol to the same BIRD configuration.
 bird_bulk() {
     on_sh r2 "sed -e '/^protocol bgp \(r1\|srv_b\)/,/^}/s/export all;/export where proto != \"bulk\";/' \
         -e 's/export where source != RTS_DEVICE;/export where source != RTS_DEVICE \&\& proto != \"bulk\";/' \
@@ -166,6 +167,9 @@ bird_bulk() {
         }' >>/tmp/variant.conf
         sed -i 's/proto != \"bulk\"/proto != \"bulk\" \&\& proto != \"bulk6\"/' /tmp/variant.conf" ||
         fail "cannot write the bulk variant"
+    if [ -n "${3:-}" ]; then
+        on_sh r2 "echo '$3' >> /tmp/variant.conf"
+    fi
     local out
     out=$(bird r2 configure '"/tmp/variant.conf"')
     [[ $out == *Reconfigured* ]] || fail "BIRD rejected the bulk variant: $out"

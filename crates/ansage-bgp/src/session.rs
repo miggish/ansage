@@ -2011,6 +2011,29 @@ mod tests {
     }
 
     #[test]
+    fn bfd_and_tcp_loss_in_either_order_block_reconnect_until_recovery() {
+        for tcp_first in [false, true] {
+            let (mut h, _) = gr_established(vec![gr_cap(true, true)]);
+            let mut events = [Event::TcpClosed, Event::Forwarding(false)];
+            if !tcp_first {
+                events.reverse();
+            }
+            let [first, second] = events;
+            let out = h.event(first);
+            assert_eq!(retained(&out).is_some(), tcp_first);
+            assert!(h.event(second).is_empty());
+            assert!(h.advance(Duration::from_secs(180)).is_empty());
+            assert_eq!(
+                h.event(Event::Incoming),
+                [Action::RejectParked {
+                    reason: RejectReason::NotAccepting
+                }]
+            );
+            assert_eq!(h.event(Event::Forwarding(true)), [Action::Connect]);
+        }
+    }
+
+    #[test]
     fn bfd_loss_overrides_gr_and_recovery_respects_disable() {
         for n in [false, true] {
             let (mut h, _) = gr_established(vec![gr_cap(n, true)]);

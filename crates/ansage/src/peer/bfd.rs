@@ -261,3 +261,104 @@ async fn bird_can_send_from_a_linux_ephemeral_port() {
     listener.dispatch().await;
     assert!(rx.try_recv().is_ok());
 }
+
+/// Live UDP and wall-clock timing. Run separately from parallel unit tests:
+/// cargo test --locked many_bfd_neighbors -- --ignored --nocapture
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses 257 UDP sockets and measures wall-clock expiry"]
+async fn many_bfd_neighbors() {
+    use std::time::Duration;
+    use tokio::{task::JoinSet, time::timeout};
+
+    let listener = Arc::new(Listener {
+        socket: UdpSocket::from_std(socket(false, 0).unwrap()).unwrap(),
+        peers: Mutex::default(),
+    });
+    let local = SocketAddr::new(
+        IpAddr::from([127, 0, 0, 1]),
+        listener.socket.local_addr().unwrap().port(),
+    );
+    let listeners = Listeners::default();
+    *listeners.0[0].lock().unwrap() = Arc::downgrade(&listener);
+    let mut peers = Vec::new();
+    let mut tasks = JoinSet::new();
+    let (events, mut states) = mpsc::channel(512);
+    for id in 1..=128u8 {
+        let ip = IpAddr::from([127, 0, 1, id]);
+        let remote = std::net::UdpSocket::bind(SocketAddr::new(ip, 0)).unwrap();
+        remote.set_ttl(255).unwrap();
+        let mut monitor = listeners
+            .open(
+                ip,
+                Bfd {
+                    tx_ms: 100,
+                    rx_ms: 100,
+                    multiplier: 5,
+                },
+            )
+            .unwrap();
+        monitor.peer = remote.local_addr().unwrap();
+        let mut packet = monitor.session.transmit(Instant::now(), 0).unwrap();
+        // Simulate an independent remote with a unique discriminator.
+        packet.copy_within(4..8, 8);
+        packet[4..8].copy_from_slice(&u32::from(id).to_be_bytes());
+        packet[12..16].copy_from_slice(&100_000u32.to_be_bytes());
+        peers.push((remote, packet));
+        let events = events.clone();
+        tasks.spawn(async move {
+            let mut monitor = Some(monitor);
+            loop {
+                let state = changed(&mut monitor).await;
+                events.send((id, state, Instant::now())).await.unwrap();
+                if state == State::Down {
+                    break;
+                }
+            }
+        });
+    }
+    let mut up = std::collections::HashSet::new();
+    let mut last = Instant::now();
+    for round in 0..50 {
+        let mut buf = [0; 24];
+        last = Instant::now();
+        for (remote, packet) in &mut peers {
+            packet[1] = if round == 0 { 0x80 } else { 0xd0 };
+            remote.send_to(packet, local).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        while let Ok((id, state, _)) = states.try_recv() {
+            assert_eq!(state, State::Up, "peer {id} flapped in round {round}");
+            assert!(up.insert(id));
+        }
+        if round == 2 {
+            assert_eq!(up.len(), peers.len());
+            for (remote, _) in &peers {
+                remote.set_nonblocking(true).unwrap();
+                assert_eq!(remote.recv(&mut buf).unwrap(), 24);
+                assert!(Packet::decode(&buf).is_some());
+            }
+        }
+    }
+    let mut delays = Vec::new();
+    timeout(Duration::from_secs(2), async {
+        while !up.is_empty() {
+            let (id, state, at) = states.recv().await.unwrap();
+            assert_eq!(state, State::Down);
+            assert!(up.remove(&id));
+            delays.push(at.duration_since(last));
+        }
+    })
+    .await
+    .unwrap();
+    delays.sort();
+    eprintln!(
+        "128 peers, 500 ms detection: min {:?}, median {:?}, max {:?}",
+        delays[0], delays[64], delays[127]
+    );
+    assert!(delays[0] >= Duration::from_millis(500));
+    assert!(delays[127] < Duration::from_millis(750));
+    while let Some(task) = tasks.join_next().await {
+        task.unwrap();
+    }
+    assert!(listener.peers.lock().unwrap().is_empty());
+}
