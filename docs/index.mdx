@@ -94,12 +94,11 @@ Both commands accept `--json`. See the [CLI reference](/docs/reference/cli)
 for exit codes and the [reload guide](/docs/guides/reload) for the changes
 that reconnect a neighbor.
 
-## New in v0.9.0
+## New in v0.10.0
 
-- [`ansage reload --impact`](/docs/guides/reload#see-the-impact-first) shows what each neighbor, your own prefixes and the kernel would get after a reload, and warns about surprises. `--expect` applies only what you previewed.
-- [`ansage doctor`](/docs/reference/cli#ansage-doctor---json) lists what can explain missing routes, each with a command to run next.
-- [`ansage report`](/docs/reference/cli#ansage-report---anonymize---json) writes a diagnostic report without passwords. `--anonymize` also replaces addresses, AS numbers and names.
+- [RPKI origin validation](/docs/guides/rpki) checks the origin AS of IPv4 and IPv6 routes against your RPKI validator. `ansage show rib PREFIX` shows which records cover a route.
+- `rpki = "reject-invalid"` on a neighbor [rejects invalid origins](/docs/guides/rpki#reject-invalid-origins). Import and export filters can also match `valid`, `invalid` and `not-found`.
 
-v0.9.1 fixes `ansage upgrade --github`: if an upgrade failed after the output was closed, for example with `| head`, the previous version was not put back.
+Without an `[rpki]` table, nothing changes. If you run v0.9.1 or older, update: v0.9.2 fixes a crash that a neighbor could cause with a very long route.
 
-Since v0.8.0, [`ansage history`](/docs/reference/cli#events) shows what happened to a route and why.
+Since v0.9.0, [`ansage reload --impact`](/docs/guides/reload#see-the-impact-first) previews a reload, [`ansage doctor`](/docs/reference/cli#ansage-doctor---json) lists what can explain missing routes and [`ansage report`](/docs/reference/cli#ansage-report---anonymize---json) writes a diagnostic report without passwords. Since v0.8.0, [`ansage history`](/docs/reference/cli#events) shows what happened to a route and why.
