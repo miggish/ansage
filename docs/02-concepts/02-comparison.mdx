@@ -34,7 +34,7 @@ the others and it does what you need, that is a good reason to keep it.
 | Other routing protocols | no | OSPF, RIP, Babel | OSPF, IS-IS, RIP, EIGRP, PIM, Babel and more | no | no |
 | Learned routes in the Linux kernel | yes, with `[kernel]` | yes | yes | through FRR's or Quagga's zebra | no |
 | eBGP without a policy | accepts nothing, sends own prefixes | requires an explicit policy | accepts and sends nothing (traditional profile) | accepts and sends everything | leaves routes to your program |
-| BGP roles (RFC 9234) | yes | yes | yes | not documented | yes; leaks are logged |
+| BGP roles (RFC 9234) | yes | yes | yes | not documented | no; planned for 6.0.0 |
 | RPKI origin validation | yes, with `[rpki]` | yes | yes | yes | not documented |
 | Graceful Restart (RFC 4724) | yes | yes | yes | yes | yes |
 | Drain with GRACEFUL_SHUTDOWN (RFC 8326) | `ansage drain` | not documented as a command | `bgp graceful-shutdown` | not documented | not documented |
@@ -46,12 +46,15 @@ the others and it does what you need, that is a good reason to keep it.
 
 | | ansage | BIRD | FRR | GoBGP | ExaBGP |
 |---|---|---|---|---|---|
-| Route reflector | no | yes | yes | yes | yes |
+| Route reflector | no | yes | yes | yes | not by itself |
 | Route server | no | yes | yes | yes | not documented |
 | ADD-PATH | no | yes | yes | yes | yes |
 | BFD | no | yes | yes | yes | not documented |
 | FlowSpec | no | yes | receives rules | yes | yes |
-| EVPN | no | experimental | yes | experimental | yes |
+| EVPN | no | preliminary | yes | experimental | yes |
+
+ExaBGP does not pass the routes it learns on to other neighbors. As a route reflector it needs a
+program that announces them again.
 
 The full list is in [Supported standards](/docs/reference/standards#not-supported).
 
@@ -104,7 +107,7 @@ FRR and BIRD.
 
 ## Sources
 
-Checked on 25 December 2026 against the
+Checked on 27 December 2026 against the
 [BIRD user's guide](https://bird.nic.cz/doc/latest/),
 [FRR documentation](https://docs.frrouting.org/en/latest/),
 [GoBGP documentation](https://github.com/osrg/gobgp/tree/master/docs/sources) and
