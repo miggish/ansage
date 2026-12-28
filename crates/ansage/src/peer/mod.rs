@@ -318,11 +318,12 @@ pub async fn run(
         tokio::select! {
             state = bfd::changed(&mut monitor), if !stopping => {
                 reporter.bfd(state);
-                let up = state == ansage_bgp::bfd::State::Up;
+                use ansage_bgp::bfd::State::{Up, AdminDown};
+                let up = matches!(state, Up | AdminDown);
                 if up != forwarding {
                     forwarding = up;
                     if up {
-                        info!("BFD up");
+                        info!(?state, "BFD permits BGP");
                     } else {
                         warn!("BFD down");
                         // After TCP loss there is no active session to emit
@@ -342,6 +343,9 @@ pub async fn run(
                 // A dropped sender also ends the task.
                 if n.is_some() || changed.is_err() {
                     stopping = true;
+                    if !matches!(n, Some(StopRequest::Restart)) && let Some(m) = &mut monitor {
+                        m.shutdown();
+                    }
                     let event = match n {
                         Some(StopRequest::Restart) => Event::Restart,
                         Some(StopRequest::Cease(n)) => Event::Stop(n),

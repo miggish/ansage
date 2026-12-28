@@ -68,7 +68,12 @@ the receiver waits. Allow for scheduling delays on busy routers. Ansage
 keeps checking incoming packets if the peer requests Demand mode. It stops
 periodic transmissions to that peer and still answers BFD Poll requests.
 
-Ansage waits for BFD to reach Up before starting BGP. A TCP disconnect can
+Ansage waits for BFD to reach Up before starting BGP. If the neighbor sends
+AdminDown, BGP can start or stay connected even if BFD packets stop.
+Monitoring resumes when BFD reaches Up again. On shutdown or removal,
+Ansage sends a best-effort AdminDown notification.
+
+A TCP disconnect can
 still trigger Graceful Restart while BFD is Up. Losing BFD closes BGP and
 withdraws the neighbor's routes, including any retained during a restart.
 Recovery starts BGP again unless you disabled the neighbor. Changing or

@@ -69,6 +69,7 @@ pub struct Session {
     poll: bool,
     final_reply: bool,
     remote_demand: bool,
+    remote_admin: bool,
 }
 
 impl Session {
@@ -89,7 +90,33 @@ impl Session {
             poll: false,
             final_reply: false,
             remote_demand: false,
+            remote_admin: false,
         }
+    }
+
+    /// Report administrative shutdown to clients while continuing to
+    /// advertise local Down on the wire. Resume monitoring once Up again.
+    pub fn status(&self) -> State {
+        if self.remote_admin {
+            State::AdminDown
+        } else {
+            self.state
+        }
+    }
+
+    pub fn detection_deadline(&self) -> Option<Instant> {
+        self.expires
+    }
+
+    /// Final best-effort notification before deleting the session.
+    pub fn shutdown(&mut self, now: Instant) -> Option<[u8; 24]> {
+        self.state = State::AdminDown;
+        self.diagnostic = 7;
+        self.expires = None;
+        self.next = now;
+        self.remote_demand = false;
+        self.poll = false;
+        self.transmit(now, 0)
     }
 
     fn can_transmit(&self) -> bool {
@@ -139,6 +166,11 @@ impl Session {
                 (Down, Init) | (Init, Init | Up) => self.state = Up,
                 _ => {}
             }
+        }
+        if p.state == AdminDown {
+            self.remote_admin = true;
+        } else if self.state == Up {
+            self.remote_admin = false;
         }
         if p.flags & 0x10 != 0 {
             self.poll = false;
@@ -314,6 +346,30 @@ mod tests {
         p.flags = 0x20;
         a.receive(p, at);
         assert_eq!(a.transmit(at, 0).unwrap()[1] & 0x30, 0x10);
+    }
+
+    #[test]
+    fn remote_admin_survives_silence_and_reestablishment() {
+        let t = Instant::now();
+        let (mut a, mut p) = established(t);
+        p.state = State::AdminDown;
+        a.receive(p, t);
+        assert_eq!(a.status(), State::AdminDown);
+        let later = t + Duration::from_secs(5);
+        a.expire(later);
+        assert_eq!(a.status(), State::AdminDown);
+        p.state = State::Down;
+        a.receive(p, later);
+        assert_eq!(a.status(), State::AdminDown);
+        p.state = State::Up;
+        a.receive(p, later);
+        assert_eq!(a.status(), State::Up);
+        let stop = a.shutdown(later).unwrap();
+        assert_eq!(stop[0] & 31, 7);
+        assert_eq!(Packet::decode(&stop).unwrap().state, State::AdminDown);
+        let mut fresh = session(2, later);
+        fresh.receive(Packet::decode(&stop).unwrap(), later);
+        assert_eq!(fresh.status(), State::AdminDown);
     }
 
     #[test]
