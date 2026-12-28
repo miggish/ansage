@@ -16,10 +16,15 @@ use std::{
 use tokio::{net::UdpSocket, sync::mpsc};
 
 const PORT: u16 = 3784;
-type Packets = mpsc::Sender<(Instant, Packet)>;
+const QUEUE: usize = 16;
+struct Registration {
+    sender: mpsc::Sender<(Instant, Packet)>,
+    port: u16,
+    discriminator: NonZeroU32,
+}
 struct Listener {
     socket: UdpSocket,
-    peers: Mutex<HashMap<IpAddr, Packets>>,
+    peers: Mutex<HashMap<IpAddr, Registration>>,
 }
 #[derive(Default)]
 pub struct Listeners([Mutex<Weak<Listener>>; 2]);
@@ -94,15 +99,24 @@ impl Listeners {
                 result => break result?,
             }
         };
-        let (sender, rx) = mpsc::channel(16);
-        listener.peers.lock().unwrap().insert(ip, sender);
+        let (sender, rx) = mpsc::channel(QUEUE);
+        let discriminator = NonZeroU32::new(random()).unwrap_or(NonZeroU32::MIN);
+        let port = tx.local_addr()?.port();
+        listener.peers.lock().unwrap().insert(
+            ip,
+            Registration {
+                sender,
+                port,
+                discriminator,
+            },
+        );
         Ok(Monitor {
             listener,
             peer: SocketAddr::new(ip, PORT),
             tx,
             rx,
             session: Session::new(
-                NonZeroU32::new(random()).unwrap_or(NonZeroU32::MIN),
+                discriminator,
                 b.tx_ms * 1000,
                 b.rx_ms * 1000,
                 b.multiplier,
@@ -192,10 +206,34 @@ impl Listener {
         // Match the source IP here and the discriminator in Session::receive.
         if let Ok(Some((len, src))) = result
             && let Some(p) = Packet::decode(&buf[..len])
-            && let Some(tx) = self.peers.lock().unwrap().get(&src.ip())
+            && let Some(peer) = self.peers.lock().unwrap().get(&src.ip())
         {
-            let _ = tx.try_send((Instant::now(), p));
+            // A local destination can deliver our own Down and Init back to
+            // this wildcard listener. A remote can use the same port alone.
+            if src.port() == peer.port && p.sender() == peer.discriminator.get() {
+                return;
+            }
+            let _ = peer.sender.try_send((Instant::now(), p));
         }
+    }
+}
+
+impl Monitor {
+    fn advance(&mut self, now: Instant) -> Option<[u8; 24]> {
+        // Other peers sharing the listener can queue packets while we wait
+        // for CPU. Apply their receive times before checking the wall clock.
+        // Stop at each transition so a queued recovery cannot hide a loss.
+        let pending = self.rx.len();
+        for _ in 0..pending {
+            if self.published != self.session.state {
+                break;
+            }
+            let Ok((at, packet)) = self.rx.try_recv() else {
+                break;
+            };
+            self.session.receive(packet, at);
+        }
+        self.session.transmit(now, random())
     }
 }
 
@@ -206,7 +244,7 @@ pub async fn changed(monitor: &mut Option<Monitor>) -> State {
     };
     loop {
         let now = Instant::now();
-        if let Some(packet) = m.session.transmit(now, random()) {
+        if let Some(packet) = m.advance(now) {
             // A lost datagram is retried at the next negotiated interval.
             let _ = m.tx.send_to(&packet, m.peer);
         }
@@ -252,7 +290,14 @@ async fn bird_can_send_from_a_linux_ephemeral_port() {
     let (sender, mut rx) = mpsc::channel(1);
     let listener = Listener {
         socket: UdpSocket::from_std(socket(false, 0).unwrap()).unwrap(),
-        peers: Mutex::new(HashMap::from([(ip, sender)])),
+        peers: Mutex::new(HashMap::from([(
+            ip,
+            Registration {
+                sender,
+                port: tx.local_addr().unwrap().port(),
+                discriminator: NonZeroU32::new(2).unwrap(),
+            },
+        )])),
     };
     let now = Instant::now();
     let mut session = Session::new(NonZeroU32::MIN, 100_000, 100_000, 3, now);
@@ -361,4 +406,73 @@ async fn many_bfd_neighbors() {
         task.unwrap();
     }
     assert!(listener.peers.lock().unwrap().is_empty());
+}
+
+#[cfg(test)]
+fn loopback_monitor(ip: IpAddr) -> Monitor {
+    let v6 = ip.is_ipv6();
+    let listener = Arc::new(Listener {
+        socket: UdpSocket::from_std(socket(v6, 0).unwrap()).unwrap(),
+        peers: Mutex::default(),
+    });
+    let listeners = Listeners::default();
+    *listeners.0[usize::from(v6)].lock().unwrap() = Arc::downgrade(&listener);
+    let mut m = listeners
+        .open(
+            ip,
+            Bfd {
+                tx_ms: 100,
+                rx_ms: 100,
+                multiplier: 3,
+            },
+        )
+        .unwrap();
+    m.peer
+        .set_port(listener.socket.local_addr().unwrap().port());
+    m
+}
+
+#[tokio::test]
+async fn local_destination_cannot_establish_bfd_with_itself() {
+    for ip in [
+        IpAddr::from([127, 0, 0, 1]),
+        IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+    ] {
+        let mut m = loopback_monitor(ip);
+        let packet = m.advance(Instant::now()).unwrap();
+        m.tx.send_to(&packet, m.peer).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), m.listener.dispatch())
+            .await
+            .unwrap();
+        assert!(m.rx.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn queued_arrival_time_decides_expiry_before_a_delayed_wakeup() {
+    use std::time::Duration;
+    for (arrival, expected) in [(290, State::Up), (301, State::Down)] {
+        let mut m = loopback_monitor(IpAddr::from([127, 0, 0, 1]));
+        let t = Instant::now();
+        let mut p = m.advance(t).unwrap();
+        p.copy_within(4..8, 8);
+        p[4..8].copy_from_slice(&2u32.to_be_bytes());
+        p[12..16].copy_from_slice(&100_000u32.to_be_bytes());
+        p[1] = 0x80;
+        m.session.receive(Packet::decode(&p).unwrap(), t);
+        assert_eq!(m.session.state, State::Up);
+        m.published = State::Up;
+        m.advance(t);
+        p[1] = 0xc0;
+        let tx = m.listener.peers.lock().unwrap()[&m.peer.ip()]
+            .sender
+            .clone();
+        tx.try_send((
+            t + Duration::from_millis(arrival),
+            Packet::decode(&p).unwrap(),
+        ))
+        .unwrap();
+        m.advance(t + Duration::from_millis(305));
+        assert_eq!(m.session.state, expected);
+    }
 }

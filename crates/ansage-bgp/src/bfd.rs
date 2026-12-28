@@ -26,6 +26,11 @@ pub struct Packet {
 }
 
 impl Packet {
+    /// The sender's discriminator, for identifying looped-back datagrams.
+    pub fn sender(&self) -> u32 {
+        self.local
+    }
+
     pub fn decode(data: &[u8]) -> Option<Self> {
         let b: &[u8; 24] = data.try_into().ok()?;
         // No authentication, multipoint or simultaneous Poll and Final.
@@ -58,6 +63,7 @@ pub struct Session {
     multiplier: u8,
     remote_rx: u32,
     next: Instant,
+    last_tx: Option<(Instant, u32)>,
     expires: Option<Instant>,
     diagnostic: u8,
     poll: bool,
@@ -77,6 +83,7 @@ impl Session {
             multiplier,
             remote_rx: 1,
             next: now,
+            last_tx: None,
             expires: None,
             diagnostic: 0,
             poll: false,
@@ -146,14 +153,34 @@ impl Session {
             self.final_reply = true;
             self.next = now
         }
-        if self.remote_rx != p.rx {
-            self.next = now
-        }
+        let changed = self.remote_rx != p.rx;
         self.remote = p.local;
         self.remote_rx = p.rx;
+        // A new receive interval changes the spacing from our last send.
+        // Preserve its jitter and any immediate state change or Final.
+        if changed
+            && self.state == old
+            && !self.final_reply
+            && let Some((sent, percent)) = self.last_tx
+        {
+            self.next = self.next_tx(sent, percent);
+        }
         self.expires = Some(
             now + Duration::from_micros(u64::from(self.rx.max(p.tx)) * u64::from(p.multiplier)),
         );
+    }
+
+    fn desired_tx(&self) -> u32 {
+        if self.state == State::Up {
+            self.tx
+        } else {
+            self.tx.max(1_000_000)
+        }
+    }
+
+    fn next_tx(&self, sent: Instant, percent: u32) -> Instant {
+        let interval = self.desired_tx().max(self.remote_rx);
+        sent + Duration::from_micros(u64::from(interval) * u64::from(percent) / 100)
     }
 
     pub fn transmit(&mut self, now: Instant, random: u32) -> Option<[u8; 24]> {
@@ -161,11 +188,7 @@ impl Session {
         if now < self.next || !self.can_transmit() {
             return None;
         }
-        let tx = if self.state == State::Up {
-            self.tx
-        } else {
-            self.tx.max(1_000_000)
-        };
+        let tx = self.desired_tx();
         let mut b = [0; 24];
         b[0] = 0x20 | self.diagnostic;
         b[1] = (self.state as u8) << 6
@@ -190,8 +213,8 @@ impl Session {
         let percent = 75 + random % if self.multiplier == 1 { 16 } else { 26 };
         // The Up transition shortens our interval. Sending faster is safe
         // even before the peer confirms the change with Final.
-        self.next = now
-            + Duration::from_micros(u64::from(tx.max(self.remote_rx)) * u64::from(percent) / 100);
+        self.last_tx = Some((now, percent));
+        self.next = self.next_tx(now, percent);
         Some(b)
     }
 }
@@ -267,6 +290,30 @@ mod tests {
         assert_eq!(a.state, State::Up);
         a.transmit(t, 0).unwrap();
         (a, p)
+    }
+
+    #[test]
+    fn interval_changes_reuse_last_send_time_and_jitter() {
+        let t = Instant::now();
+        let (mut a, mut p) = established(t);
+        p.state = State::Up;
+        p.tx = 1_000_000;
+        p.rx = 1_000_000;
+        p.flags = 0x10;
+        a.receive(p, t + Duration::from_millis(1));
+        assert_eq!(a.deadline(), Some(t + Duration::from_millis(750)));
+        assert!(a.transmit(t + Duration::from_millis(2), 0).is_none());
+        p.rx = 400_000;
+        a.receive(p, t + Duration::from_millis(10));
+        assert_eq!(a.deadline(), Some(t + Duration::from_millis(300)));
+        p.rx = 100_000;
+        let at = t + Duration::from_millis(90);
+        a.receive(p, at);
+        assert!(a.transmit(at, 0).is_some());
+        p.rx = 1_000_000;
+        p.flags = 0x20;
+        a.receive(p, at);
+        assert_eq!(a.transmit(at, 0).unwrap()[1] & 0x30, 0x10);
     }
 
     #[test]
