@@ -12,8 +12,8 @@ export const repoUrl = `https://github.com/${gitConfig.user}/${gitConfig.repo}`;
 
 // the latest release, shown in the banner and on the home page
 export const release = {
-	version: "v0.10.0",
-	url: `${repoUrl}/releases/tag/v0.10.0`,
+	version: "v0.10.1",
+	url: `${repoUrl}/releases/tag/v0.10.1`,
 	// what is new, for the banner
 	highlights: "RPKI origin validation",
 };
