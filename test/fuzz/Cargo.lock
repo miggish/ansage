@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ansage-bgp"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "bytes",
  "thiserror",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "ansage-netlink"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "ansage-bgp",
  "libc",
@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "ansage-rtr"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "ansage-bgp",
  "bytes",
