@@ -279,7 +279,8 @@ pub struct Bfd {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Neighbor {
-    /// Require single-hop BFD before opening BGP. Set tx_ms and rx_ms
+    /// Require single-hop BFD before opening BGP unless the neighbor signals
+    /// AdminDown. Set tx_ms and rx_ms
     /// (10 to 60000 ms) and multiplier (1 to 255). A BFD failure also
     /// withdraws routes retained during Graceful Restart.
     pub bfd: Option<Bfd>,

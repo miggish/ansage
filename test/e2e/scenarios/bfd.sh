@@ -13,6 +13,11 @@ bfd_both() {
         --arg bgp "$2" >/dev/null
 }
 
+bfd_admin_down() {
+    [ "$(ansage_peer srv-c 10.201.0.2 .status.bfd)" = AdminDown ] &&
+        [ "$(ansage_peer srv-c 10.201.0.2 .status.state)" = Established ]
+}
+
 scenario BFD1 default - "BFD to FRR and BIRD detects loss before the BGP hold timer and recovers"
 scn_BFD1() { bfd_failure ipv4; }
 
@@ -36,6 +41,18 @@ bfd_failure() {
     fi
     srv_c_use gen-bfd.toml
     wait_until 20 bfd_both Up Established
+    if [[ $1 == ipv4 ]]; then
+        local sessions
+        sessions=$(ansage_peer srv-c 10.201.0.2 .counters.established)
+        frr_conf r1 bfd 'peer 10.201.0.10' shutdown
+        wait_until 10 bfd_admin_down
+        sleep 1
+        bfd_admin_down || fail "remote AdminDown interrupted BGP"
+        frr_conf r1 bfd 'peer 10.201.0.10' 'no shutdown'
+        wait_until 20 bfd_both Up Established
+        [ "$(ansage_peer srv-c 10.201.0.2 .counters.established)" = "$sessions" ] ||
+            fail "BGP restarted during BFD maintenance"
+    fi
     sleep 2
     start=$EPOCHREALTIME
     on srv-c tc qdisc add dev core ingress || fail "cannot set up ingress"
