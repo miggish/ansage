@@ -96,6 +96,7 @@ pub struct Daemon {
     fib: Option<FibHandle>,
     rpki: Rpki,
     listeners: Vec<Arc<TcpListener>>,
+    bfd: crate::peer::bfd::Listeners,
     listen_neighbors: listen::Neighbors,
     /// What the control socket shows.
     handles: Arc<RwLock<Vec<PeerHandle>>>,
@@ -193,6 +194,7 @@ pub async fn run(path: &Path) -> Result<Exit, String> {
         fib,
         rpki,
         listeners,
+        bfd: Default::default(),
         listen_neighbors: listen::neighbors(Vec::new()),
         handles: Arc::default(),
     };

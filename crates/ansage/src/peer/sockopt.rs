@@ -95,7 +95,7 @@ fn write_sockaddr(storage: &mut libc::sockaddr_storage, addr: IpAddr) {
     }
 }
 
-fn setsockopt<T>(
+pub(super) fn setsockopt<T>(
     fd: BorrowedFd<'_>,
     level: libc::c_int,
     name: libc::c_int,

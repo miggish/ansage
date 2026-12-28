@@ -11,7 +11,7 @@ for (const file of ["control/proto", "peer/status", "rib/msg", "daemon/plan", "c
 
 // Absent from the v0.0.1 network-dash snapshot.
 const legacy = new Set([
-    "Summary.drained", "PeerStatus.disabled", "PeerRibStatus.stale",
+    "Summary.drained", "PeerStatus.bfd", "PeerStatus.disabled", "PeerRibStatus.stale",
     "NeighborInfo.role", "NeighborInfo.default_route", "NeighborInfo.tcp_md5",
     "NeighborInfo.ttl_security", "NeighborInfo.graceful_restart",
     "CounterSnapshot.incoming_accepted", "CounterSnapshot.incoming_rejected",

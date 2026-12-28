@@ -43,6 +43,7 @@ function tomlType(type) {
 	const inner = type.replace(/^Option<(.*)>$/, "$1");
 	if (/^u\d+$/.test(inner)) return "integer";
 	if (inner === "bool") return "boolean";
+	if (inner === "Bfd") return "table";
 	if (inner.startsWith("Vec<")) return "array";
 	if (inner === "ImportPolicy") return '"none" | "all" | filter name';
 	if (inner === "ExportPolicy") return '"own" | "none" | filter name';

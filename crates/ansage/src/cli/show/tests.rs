@@ -112,7 +112,10 @@ fn peer_block() {
         !out.contains("Security:"),
         "older servers send neither field"
     );
+    assert!(!out.contains("BFD:"));
     let mut secured = v.clone();
+    secured[0]["status"]["bfd"] = json!("Init");
+    assert!(peers(&secured, 4000).contains("  BFD: Init\n"));
     secured[0]["neighbor"]["tcp_md5"] = json!(true);
     secured[0]["neighbor"]["ttl_security"] = json!(1);
     assert!(peers(&secured, 4_000).contains("  Security: TCP-MD5, GTSM 1 hop\n"));

@@ -255,6 +255,8 @@ impl NeighborInfo {
 /// The session as the peer task sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PeerStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bfd: Option<&'static str>,
     pub state: State,
     /// When `state` was entered.
     pub since: Timestamp,
@@ -276,6 +278,7 @@ pub struct PeerStatus {
 impl PeerStatus {
     fn new(backoff: Duration) -> Self {
         Self {
+            bfd: None,
             state: State::Idle,
             since: Timestamp::now(),
             local: None,
@@ -459,6 +462,17 @@ pub fn peer_channel(neighbor: NeighborInfo, backoff: Duration, log: Log) -> (Rep
 }
 
 impl Reporter {
+    pub fn bfd(&self, state: ansage_bgp::bfd::State) {
+        use ansage_bgp::bfd::State::*;
+        self.tx.send_modify(|s| {
+            s.bfd = Some(match state {
+                Down => "Down",
+                Init => "Init",
+                Up => "Up",
+                AdminDown => "AdminDown",
+            })
+        });
+    }
     /// Publishes the FSM's state, backoff and next attempt if any of them
     /// (or the local address) changed. Cheap when nothing changed.
     pub fn sync(&mut self, fsm: &Fsm, local: Option<SocketAddr>) {

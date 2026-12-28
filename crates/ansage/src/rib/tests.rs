@@ -3744,3 +3744,26 @@ fn invalid_runtime_announcements_still_reach_neighbors() {
     own(&mut rib, false, &[name]);
     assert_eq!(rib.summary().rpki.unwrap().invalid_own, 0);
 }
+
+#[test]
+fn forwarding_loss_ends_graceful_restart_before_expiry() {
+    let (mut rib, _rx) = rib_with_gr_peer();
+    run(
+        &mut rib,
+        vec![RibMsg::Down {
+            peer: 1,
+            retain: retain(120, &[Afi::IPV4, Afi::IPV6]),
+        }],
+    );
+    assert_eq!(stale_count(&rib, 1), Some(3));
+    run(
+        &mut rib,
+        vec![RibMsg::Down {
+            peer: 1,
+            retain: None,
+        }],
+    );
+    assert_eq!(rib.route_count(&p("198.51.100.0/24")), 0);
+    assert_eq!(rib.route_count(&p("2001:db8:99::/48")), 0);
+    assert!(rib.next_deadline().is_none());
+}

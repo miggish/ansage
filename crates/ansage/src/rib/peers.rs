@@ -252,6 +252,10 @@ impl Rib {
 
     pub(super) fn peer_down(&mut self, peer: SourceId, retain: Option<Retain>, now: Instant) {
         let Some(state) = self.peers.remove(&peer) else {
+            // BFD can fail after TCP has already entered Graceful Restart.
+            if retain.is_none() {
+                self.remove_stale(peer, "forwarding lost");
+            }
             return;
         };
         self.changes.sessions += 1;

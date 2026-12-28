@@ -9,6 +9,7 @@ description: The RFCs ansage implements, and what it deliberately leaves out.
 | RFC | What | In ansage |
 |---|---|---|
 | [4271](https://www.rfc-editor.org/rfc/rfc4271) | BGP-4 | sessions, state machine, best path selection |
+| [5880](https://www.rfc-editor.org/rfc/rfc5880), [5881](https://www.rfc-editor.org/rfc/rfc5881), [9384](https://www.rfc-editor.org/rfc/rfc9384) | BFD | asynchronous single-hop IPv4 and IPv6, Cease on BFD failure |
 | [4760](https://www.rfc-editor.org/rfc/rfc4760) | Multiprotocol extensions | IPv4 and IPv6 unicast on one session |
 | [2545](https://www.rfc-editor.org/rfc/rfc2545) | BGP for IPv6 | global and link-local next hops |
 | [5492](https://www.rfc-editor.org/rfc/rfc5492) | Capabilities advertisement | |
@@ -56,7 +57,7 @@ to neighbors. See the [RPKI guide](/docs/guides/rpki).
 
 - Address families other than IPv4 and IPv6 unicast (no VPN, EVPN, flowspec, multicast).
 - Route reflection, route servers (`role = "rs-client"`), confederations.
-- Enhanced route refresh (RFC 7313), outbound route filtering (ORF, RFC 5291), ADD-PATH, BFD, TCP-AO.
+- Enhanced route refresh (RFC 7313), outbound route filtering (ORF, RFC 5291), ADD-PATH, TCP-AO.
 - With `[kernel]`: routes whose next hop is of the other family (RFC 8950) are not installed.
 
 The protocol crates are `ansage-bgp` and `ansage-rtr`. See [Crates](/docs/development/crates).

@@ -197,6 +197,7 @@ export interface NeighborInfo {
 }
 
 export interface PeerStatus {
+    bfd?: string;
     state: string;
     since: number;
     local: string | null;
