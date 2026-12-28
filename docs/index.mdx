@@ -101,4 +101,6 @@ that reconnect a neighbor.
 
 Without an `[rpki]` table, nothing changes. If you run v0.9.1 or older, update: v0.9.2 fixes a crash that a neighbor could cause with a very long route.
 
+v0.10.1 updates the JSON library `serde_json` to fix three published security advisories: RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. The configuration stays the same.
+
 Since v0.9.0, [`ansage reload --impact`](/docs/guides/reload#see-the-impact-first) previews a reload, [`ansage doctor`](/docs/reference/cli#ansage-doctor---json) lists what can explain missing routes and [`ansage report`](/docs/reference/cli#ansage-report---anonymize---json) writes a diagnostic report without passwords. Since v0.8.0, [`ansage history`](/docs/reference/cli#events) shows what happened to a route and why.
